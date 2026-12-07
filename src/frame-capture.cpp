@@ -41,6 +41,7 @@ void FrameCapture::disconnect_topology()
 void FrameCapture::discover_provider(obs_source_t *source)
 {
     provider_ = {};
+    gpu_provider_ = {};
     if (!topology_signals_ || obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT)
         return;
     provider_.size = sizeof(provider_);
@@ -53,6 +54,13 @@ void FrameCapture::discover_provider(obs_source_t *source)
                            "renderloom_revision_provider_v1", &args) ||
         provider_.size != sizeof(provider_) || provider_.abi != 1)
         provider_ = {};
+    gpu_provider_.size = sizeof(gpu_provider_);
+    gpu_provider_.abi = SYNAPSE_GPU_FRAME_ABI_V1;
+    calldata_clear(&args);
+    calldata_set_ptr(&args, "provider", &gpu_provider_);
+    if (!proc_handler_call(obs_source_get_proc_handler(source), SYNAPSE_GPU_FRAME_PROC_V1, &args) ||
+        gpu_provider_.size != sizeof(gpu_provider_) || gpu_provider_.abi != SYNAPSE_GPU_FRAME_ABI_V1)
+        gpu_provider_ = {};
 }
 
 bool FrameCapture::has_filters(obs_source_t *source)
@@ -130,7 +138,9 @@ void FrameCapture::reset_identity()
     source_width_ = source_height_ = 0;
     phase_ = CapturePhase::IDLE;
     provider_ = {};
+    gpu_provider_ = {};
     staged_revision_ = published_revision_ = {};
+    staged_gpu_topology_ = 0;
 }
 
 void FrameCapture::clear_ready_flag()
@@ -325,6 +335,7 @@ void FrameCapture::release_resources()
     res_height_ = 0;
     phase_      = CapturePhase::IDLE;
     staged_revision_ = published_revision_ = {};
+    staged_gpu_topology_ = 0;
 }
 
 bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
@@ -413,7 +424,8 @@ void FrameCapture::tick()
     // holding graphics ownership. The global mutation epoch also rejects
     // add/remove cycles between the two inventories.
     const auto topology = topology_epoch_.load();
-    const bool eligible = provider_.read && !has_filters(source);
+    const bool direct = (provider_.read || gpu_provider_.visit) && !has_filters(source);
+    const bool eligible = provider_.read && direct;
     obs_enter_graphics();
     ensure_resources(cap_w, cap_h);
     if (!texrender_ || !stagesurface_) {
@@ -424,10 +436,21 @@ void FrameCapture::tick()
     }
 
     if (phase_ == CapturePhase::STAGED) {
-        published_revision_ = map_staged_frame(cap_w, cap_h, epoch)
-            ? staged_revision_ : Revision{};
+        const bool valid_gpu_stage = !staged_gpu_topology_ ||
+            (direct && staged_gpu_topology_ == topology && topology_epoch_.load()==topology &&
+             obs_source_enabled(source) && !obs_source_removed(source));
+        if(valid_gpu_stage){
+            published_revision_ = map_staged_frame(cap_w, cap_h, epoch)
+                ? staged_revision_ : Revision{};
+            if(staged_gpu_topology_ && topology_epoch_.load()!=topology){
+                published_revision_={};clear_ready_flag();
+            }
+        }else{
+            published_revision_={};clear_ready_flag();
+        }
         phase_ = CapturePhase::IDLE;
         staged_revision_ = {};
+        staged_gpu_topology_ = 0;
     }
 
     const auto before = eligible ? read_revision(source, topology) : Revision{};
@@ -440,6 +463,37 @@ void FrameCapture::tick()
     // Once certification is lost, normal capture resumes. Only the next
     // successfully mapped, independently validated stage can certify reuse.
     published_revision_ = {};
+
+    // Borrow only a completed native-size texture in the same graphics
+    // context. Stage into our own surface while the provider owns it.
+    // Never keep its texture pointer or use it as a tick-stable revision.
+    if (direct && gpu_provider_.visit && cap_w == src_w && cap_h == src_h &&
+        topology_epoch_.load() == topology && obs_source_enabled(source) &&
+        !obs_source_removed(source) && !gs_get_effect() &&
+        gs_get_color_space() == GS_CS_SRGB) {
+        struct Stage {gs_stagesurf_t *surface; uint32_t w,h; bool staged;};
+        Stage stage{stagesurface_,cap_w,cap_h,false};
+        const int ok=gpu_provider_.visit(gpu_provider_.context,
+            [](void *opaque,const synapse_gpu_frame_v1 *frame)->int {
+                auto &s=*static_cast<Stage*>(opaque);
+                if(s.staged || !frame || frame->size!=sizeof(*frame) ||
+                   frame->abi!=SYNAPSE_GPU_FRAME_ABI_V1 || !frame->texture ||
+                   !frame->sequence || !frame->published_ns ||
+                   frame->width!=s.w || frame->height!=s.h ||
+                   gs_texture_get_width(frame->texture)!=s.w ||
+                   gs_texture_get_height(frame->texture)!=s.h ||
+                   gs_texture_get_color_format(frame->texture)!=GS_RGBA) return 0;
+                gs_stage_texture(s.surface,frame->texture);s.staged=true;return 1;
+            },&stage);
+        if(stage.staged){
+            obs_leave_graphics();
+            if(ok==1 && !has_filters(source) && topology_epoch_.load()==topology &&
+               config_epoch_.load()==epoch && obs_source_enabled(source) && !obs_source_removed(source))
+                {phase_=CapturePhase::STAGED;staged_gpu_topology_=topology;}
+            else {phase_=CapturePhase::IDLE;staged_gpu_topology_=0;clear_ready_flag();}
+            obs_source_release(source);return;
+        }
+    }
 
     gs_texrender_reset(texrender_);
     bool rendered = false;

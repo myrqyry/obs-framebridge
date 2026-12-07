@@ -57,3 +57,15 @@ module/Lua, simultaneous graph-edit stress, GPU timing or HDR qualification.
 No installed binary changes, publication, or edits to Renderloom.
 Next: real Sight producer integration and native frontend/Lua acceptance;
 then reduce readback/CPU contention using immutable bounded snapshots.
+
+## Scoped GPU frame consumer (2026-12-07)
+
+RED: four native-size captures still drew the source, no visitor calls.
+GREEN: optional canonical Synapse GPU frame visitor stages completed
+native-size opaque SDR RGBA directly; exact full pixel match with
+ordinary capture; unavailable/malformed/resized/filtered fallback
+and staged topology invalidation. 4/4 CTests, RTX 2070 SUPER fixture
+passed. Actual AppBridge provider and production FrameCapture code
+passed combined isolated hardware test, four native-size visits and
+no resized visits. No installed plugin change, no frontend/Lua
+acceptance or measured performance claim. See docs/renderloom-integration.md.

@@ -17,6 +17,7 @@
 #include <mutex>
 #include <atomic>
 #include "revision-abi.hpp"
+#include "gpu_frame_v1.h"
 
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -107,7 +108,9 @@ private:
         }
     };
     renderloom_revision_provider_v1 provider_{};
+    synapse_gpu_frame_provider_v1 gpu_provider_{};
     Revision staged_revision_{}, published_revision_{};
+    uint64_t staged_gpu_topology_ = 0;
     signal_handler_t *topology_signals_ = nullptr;
     std::atomic<uint64_t> topology_epoch_{1};
     static void topology_changed(void *context, calldata_t *);

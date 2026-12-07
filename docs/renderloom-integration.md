@@ -51,3 +51,27 @@ The regression uses a real OBS source and a wire-compatible fixture provider
 stable draw suppression, withdrawal, attached-filter fallback, removal,
 transient add/remove and before/after revision disagreement. Real production
 provider and frontend/Lua acceptance are separate next gates.
+
+## Optional native-size GPU artifact staging
+
+The canonical Synapse GPU frame v1 header is carried byte-identically
+in src/gpu_frame_v1.h. Discovery on source identity/configuration
+binding is separate from revision certification. A matching opaque
+SDR RGBA texture can be borrowed only within the existing graphics
+ownership; directly enqueue staging, never retain the texture or
+map it inside the provider callback. The existing delayed CPU map
+remains. Matching dimensions, context, valid publication metadata,
+enabled direct source and unchanged filter topology are required.
+Otherwise ordinary capture remains; no resizing, filter bypass or
+new GPU resource ownership is implied. A staged borrowed frame is
+invalidated if topology changes before mapping.
+
+Software GL and physical NVIDIA fixture: native-size direct stage
+avoids all four source draws; full asymmetric pixels match fallback;
+malformed metadata, unavailable frame, size mismatch, attached
+filter and pending topology mutation behave correctly. Actual
+AppBridge provider + this capture implementation: four accepted
+native-size visits, no resized visits, real hybrid GPU capture and
+all eight A/V markers. AppBridge evidence build/display-timing-0.Pi1tUQ.
+No frontend/Lua loaded-module acceptance, measured performance gain,
+HDR or cross-device claim.
