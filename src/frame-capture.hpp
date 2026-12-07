@@ -76,6 +76,8 @@ private:
     uint32_t     cfg_width_  = 1920;
     uint32_t     cfg_height_ = 1080;
     bool         enabled_    = true;
+    std::atomic<uint64_t> config_epoch_{1};
+    void invalidate_config();
 
     // Pixel buffer — protected by buf_mutex_
     mutable std::mutex   buf_mutex_;
@@ -90,9 +92,13 @@ private:
     uint32_t          res_width_     = 0;
     uint32_t          res_height_    = 0;
     CapturePhase      phase_         = CapturePhase::IDLE;
+    obs_weak_source_t *capture_owner_ = nullptr;
+    uint64_t capture_epoch_ = 0;
+    uint32_t source_width_ = 0, source_height_ = 0;
+    void reset_identity();
 
     void ensure_resources(uint32_t w, uint32_t h);
     void release_resources();
-    void map_staged_frame(uint32_t w, uint32_t h);
+    void map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch);
     void clear_ready_flag();
 };

@@ -31,7 +31,10 @@ FrameCapture::~FrameCapture()
 void FrameCapture::set_source_name(const char *name)
 {
     std::lock_guard<std::mutex> lk(cfg_mutex_);
-    source_name_ = name ? name : "";
+    const std::string next = name ? name : "";
+    if (source_name_ == next) return;
+    source_name_ = next;
+    invalidate_config();
 }
 
 void FrameCapture::set_capture_size(uint32_t w, uint32_t h)
@@ -39,14 +42,33 @@ void FrameCapture::set_capture_size(uint32_t w, uint32_t h)
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     std::lock_guard<std::mutex> lk(cfg_mutex_);
+    if (cfg_width_ == w && cfg_height_ == h) return;
     cfg_width_  = w;
     cfg_height_ = h;
+    invalidate_config();
 }
 
 void FrameCapture::set_enabled(bool enabled)
 {
     std::lock_guard<std::mutex> lk(cfg_mutex_);
+    if (enabled_ == enabled) return;
     enabled_ = enabled;
+    invalidate_config();
+}
+
+void FrameCapture::invalidate_config()
+{
+    config_epoch_.fetch_add(1);
+    clear_ready_flag();
+}
+
+void FrameCapture::reset_identity()
+{
+    if (capture_owner_) obs_weak_source_release(capture_owner_);
+    capture_owner_ = nullptr;
+    capture_epoch_ = 0;
+    source_width_ = source_height_ = 0;
+    phase_ = CapturePhase::IDLE;
 }
 
 void FrameCapture::clear_ready_flag()
@@ -242,7 +264,7 @@ void FrameCapture::release_resources()
     phase_      = CapturePhase::IDLE;
 }
 
-void FrameCapture::map_staged_frame(uint32_t w, uint32_t h)
+void FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
 {
     // Must be called from the graphics thread.
     if (!stagesurface_) return;
@@ -255,15 +277,17 @@ void FrameCapture::map_staged_frame(uint32_t w, uint32_t h)
 
     {
         std::lock_guard<std::mutex> lk(buf_mutex_);
-        pixel_buf_.resize((size_t)w * h * 4);
-        for (uint32_t row = 0; row < h; ++row) {
-            memcpy(pixel_buf_.data() + (size_t)row * w * 4,
-                   gpu_data            + (size_t)row * linesize,
-                   (size_t)w * 4);
+        if (config_epoch_.load() == epoch) {
+            pixel_buf_.resize((size_t)w * h * 4);
+            for (uint32_t row = 0; row < h; ++row) {
+                memcpy(pixel_buf_.data() + (size_t)row * w * 4,
+                       gpu_data            + (size_t)row * linesize,
+                       (size_t)w * 4);
+            }
+            buf_width_  = w;
+            buf_height_ = h;
+            buf_ready_  = true;
         }
-        buf_width_  = w;
-        buf_height_ = h;
-        buf_ready_  = true;
     }
 
     gs_stagesurface_unmap(stagesurface_);
@@ -279,28 +303,43 @@ void FrameCapture::tick()
     std::string sname;
     uint32_t    cap_w, cap_h;
     bool        en;
+    uint64_t epoch;
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         sname = source_name_;
         cap_w = cfg_width_;
         cap_h = cfg_height_;
         en    = enabled_;
+        epoch = config_epoch_.load();
     }
 
-    if (!en || sname.empty()) {
-        if (texrender_) {
-            obs_enter_graphics();
-            release_resources();
-            obs_leave_graphics();
-        }
+    obs_source_t *source = en && !sname.empty()
+        ? obs_get_source_by_name(sname.c_str()) : nullptr;
+    obs_enter_graphics();
+    uint32_t src_w = source ? obs_source_get_width(source) : 0;
+    uint32_t src_h = source ? obs_source_get_height(source) : 0;
+    if (!source || obs_source_removed(source) || !src_w || !src_h ||
+        config_epoch_.load() != epoch) {
+        reset_identity();
+        release_resources();
         clear_ready_flag();
+        obs_leave_graphics();
+        if (source) obs_source_release(source);
         return;
     }
 
-    obs_source_t *source = obs_get_source_by_name(sname.c_str());
-    if (!source) return;
-
-    obs_enter_graphics();
+    auto *owner = obs_source_get_weak_source(source);
+    if (owner != capture_owner_ || epoch != capture_epoch_ ||
+        src_w != source_width_ || src_h != source_height_) {
+        reset_identity();
+        capture_owner_ = owner;
+        capture_epoch_ = epoch;
+        source_width_ = src_w;
+        source_height_ = src_h;
+        clear_ready_flag();
+    } else {
+        obs_weak_source_release(owner);
+    }
 
     ensure_resources(cap_w, cap_h);
     if (!texrender_ || !stagesurface_) {
@@ -310,26 +349,8 @@ void FrameCapture::tick()
         return;
     }
 
-    // ── Phase MAP: consume the staging surface staged in the previous tick ──
     if (phase_ == CapturePhase::STAGED) {
-        map_staged_frame(cap_w, cap_h);
-    }
-
-    // ── Phase RENDER: render source → texrender → stage for next tick ─────
-
-    // Guard: if the source has not yet produced any output the OBS render
-    // pipeline for it is not fully initialised.  Calling
-    // obs_source_video_render() in that state can segfault on OBS 30.
-    uint32_t src_w = obs_source_get_width(source);
-    uint32_t src_h = obs_source_get_height(source);
-    if (src_w == 0 || src_h == 0) {
-        blog(LOG_DEBUG,
-             "[obs-framebridge] source '%s' not ready (0×0) — deferring render",
-             sname.c_str());
-        obs_leave_graphics();
-        obs_source_release(source);
-        clear_ready_flag();
-        return;
+        map_staged_frame(cap_w, cap_h, epoch);
     }
 
     gs_texrender_reset(texrender_);
@@ -378,6 +399,8 @@ void FrameCapture::tick()
 void FrameCapture::destroy_graphics()
 {
     obs_enter_graphics();
+    reset_identity();
     release_resources();
+    clear_ready_flag();
     obs_leave_graphics();
 }
