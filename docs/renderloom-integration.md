@@ -75,3 +75,34 @@ native-size visits, no resized visits, real hybrid GPU capture and
 all eight A/V markers. AppBridge evidence build/display-timing-0.Pi1tUQ.
 No frontend/Lua loaded-module acceptance, measured performance gain,
 HDR or cross-device claim.
+
+### Bounded immutable CPU snapshots (2026-12-07)
+
+FrameCapture now publishes a complete immutable CPU frame through a short
+ownership handoff. Pixel/region/MAE/full-buffer queries pin that frame
+and release the handoff mutex before scanning. The graphics lane never
+waits for the duration of a reader's image scan. A lazy three-slot pool
+reuses capacity; if all slots are pinned, a capture publication is
+dropped, leaving the last complete frame. Invalidation rejects old
+configuration epochs; a query already in progress may finish reading
+its pinned prior frame. No GPU map/readback deadline guarantee.
+The retained CPU memory can reach three full frames (about 10.5 MiB at
+720p, 94.9 MiB at 4K), with high-water capacity until destruction.
+No new script procedure or setting.
+
+Unit tests verify three pinned generations, exhaustion, recovery, stale
+epoch rejection, immutable concurrent reads and invalidation. Native
+lifecycle covers all pixel query APIs and overflowing signed coordinates;
+all five CTests passed, physical borrowed-frame fixture passed.
+AppBridge private concurrent-reader benchmark with two real FrameCapture
+instances, each 720p/30 Hz, one 30 Hz full-buffer/average/MAE query lane
+per instance. Baseline 3a1da17 compared to new snapshots. Both runs
+360 accepted borrowed visits, 179/180 visible snapshots per consumer,
+8/8 A/V markers and zero rejects. Combined capture p50 1.356 -> 1.043 ms,
+p95 4.070 -> 3.120 ms, max 4.997 -> 5.428 ms. Per-call copy-span
+p95 1.445 -> 0.688 ms (old includes reader mutex, new copy only).
+Median per-call total approximately unchanged (0.499 -> 0.507 ms).
+Reader aggregate elapsed time increased 0.737 -> 1.015 s. This
+single pair establishes functional concurrent capture and illustrates
+the contention tradeoff, not a general speedup or latency guarantee.
+Evidence AppBridge build/display-timing-0.ALmbmf and .Vs6u9Q.

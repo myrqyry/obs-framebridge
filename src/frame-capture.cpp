@@ -145,11 +145,7 @@ void FrameCapture::reset_identity()
 
 void FrameCapture::clear_ready_flag()
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    buf_ready_ = false;
-    buf_width_ = 0;
-    buf_height_ = 0;
-    pixel_buf_.clear();
+    snapshots_.clear();
 }
 
 std::string FrameCapture::source_name() const
@@ -182,53 +178,54 @@ bool FrameCapture::is_enabled() const
 
 bool FrameCapture::get_size(uint32_t &out_w, uint32_t &out_h) const
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_) return false;
-    out_w = buf_width_;
-    out_h = buf_height_;
+    const auto frame=snapshots_.read();
+    if (!frame) return false;
+    out_w = frame->width;
+    out_h = frame->height;
     return true;
 }
 
 bool FrameCapture::get_buffer(std::vector<uint8_t> &out_rgba,
                               uint32_t &out_w, uint32_t &out_h) const
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_) return false;
-    out_rgba = pixel_buf_;
-    out_w    = buf_width_;
-    out_h    = buf_height_;
+    const auto frame=snapshots_.read();
+    if (!frame) return false;
+    out_rgba = frame->pixels;
+    out_w    = frame->width;
+    out_h    = frame->height;
     return true;
 }
 
 bool FrameCapture::get_pixel(int x, int y,
                              uint8_t &r, uint8_t &g, uint8_t &b, uint8_t &a) const
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_ || x < 0 || y < 0
-        || (uint32_t)x >= buf_width_ || (uint32_t)y >= buf_height_)
+    const auto frame=snapshots_.read();
+    if (!frame || x < 0 || y < 0
+        || (uint32_t)x >= frame->width || (uint32_t)y >= frame->height)
         return false;
 
-    const size_t offset = ((size_t)y * buf_width_ + x) * 4;
-    r = pixel_buf_[offset];
-    g = pixel_buf_[offset + 1];
-    b = pixel_buf_[offset + 2];
-    a = pixel_buf_[offset + 3];
+    const size_t offset = ((size_t)y * frame->width + x) * 4;
+    r = frame->pixels[offset];
+    g = frame->pixels[offset + 1];
+    b = frame->pixels[offset + 2];
+    a = frame->pixels[offset + 3];
     return true;
 }
 
 bool FrameCapture::avg_color(int x, int y, int w, int h,
                              uint8_t &r, uint8_t &g, uint8_t &b) const
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_ || w <= 0 || h <= 0
+    const auto frame=snapshots_.read();
+    if (!frame || w <= 0 || h <= 0
         || x < 0 || y < 0
-        || (uint32_t)(x + w) > buf_width_
-        || (uint32_t)(y + h) > buf_height_)
+        || uint64_t(x) + uint64_t(w) > frame->width
+        || uint64_t(y) + uint64_t(h) > frame->height
+        || uint64_t(y)+uint64_t(h)>INT32_MAX)
         return false;
 
     uint64_t sr = 0, sg = 0, sb = 0;
     for (int row = y; row < y + h; ++row) {
-        const uint8_t *p = pixel_buf_.data() + ((size_t)row * buf_width_ + x) * 4;
+        const uint8_t *p = frame->pixels.data() + ((size_t)row * frame->width + x) * 4;
         for (int col = 0; col < w; ++col, p += 4) {
             sr += p[0];
             sg += p[1];
@@ -246,15 +243,16 @@ bool FrameCapture::region_matches_color(int x, int y, int w, int h,
                                         uint8_t tr, uint8_t tg, uint8_t tb,
                                         int tolerance) const
 {
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_ || w <= 0 || h <= 0
+    const auto frame=snapshots_.read();
+    if (!frame || w <= 0 || h <= 0
         || x < 0 || y < 0
-        || (uint32_t)(x + w) > buf_width_
-        || (uint32_t)(y + h) > buf_height_)
+        || uint64_t(x) + uint64_t(w) > frame->width
+        || uint64_t(y) + uint64_t(h) > frame->height
+        || uint64_t(y)+uint64_t(h)>INT32_MAX)
         return false;
 
     for (int row = y; row < y + h; ++row) {
-        const uint8_t *p = pixel_buf_.data() + ((size_t)row * buf_width_ + x) * 4;
+        const uint8_t *p = frame->pixels.data() + ((size_t)row * frame->width + x) * 4;
         for (int col = 0; col < w; ++col, p += 4) {
             if (std::abs((int)p[0] - (int)tr) > tolerance) return false;
             if (std::abs((int)p[1] - (int)tg) > tolerance) return false;
@@ -269,18 +267,19 @@ float FrameCapture::compare_region_mae(int x, int y, int w, int h,
                                        int /*ref_w*/, int /*ref_h*/) const
 {
     // ref_rgba is expected to have been scaled to w×h by the caller.
-    std::lock_guard<std::mutex> lk(buf_mutex_);
-    if (!buf_ready_ || w <= 0 || h <= 0
+    const auto frame=snapshots_.read();
+    if (!frame || w <= 0 || h <= 0
         || x < 0 || y < 0
-        || (uint32_t)(x + w) > buf_width_
-        || (uint32_t)(y + h) > buf_height_
+        || uint64_t(x) + uint64_t(w) > frame->width
+        || uint64_t(y) + uint64_t(h) > frame->height
+        || uint64_t(y)+uint64_t(h)>INT32_MAX
         || !ref_rgba)
         return 0.0f;
 
     uint64_t total_err = 0;
     for (int row = 0; row < h; ++row) {
-        const uint8_t *src = pixel_buf_.data()
-                             + ((size_t)(y + row) * buf_width_ + x) * 4;
+        const uint8_t *src = frame->pixels.data()
+                             + ((size_t)(y + row) * frame->width + x) * 4;
         const uint8_t *ref = ref_rgba + (size_t)row * w * 4;
         for (int col = 0; col < w; ++col, src += 4, ref += 4) {
             total_err += (uint64_t)std::abs((int)src[0] - (int)ref[0]);
@@ -340,35 +339,23 @@ void FrameCapture::release_resources()
 
 bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
 {
-    // Must be called from the graphics thread.
-    if (!stagesurface_) return false;
+    // Reserve a free bounded slot before mapping. A slow reader cannot
+    // make capture wait for its scan or copy; drop if all slots are pinned.
+    if (!stagesurface_ || config_epoch_.load()!=epoch) return false;
+    auto frame=snapshots_.acquire(w,h);
+    if(!frame)return false;
 
-    uint8_t  *gpu_data  = nullptr;
-    uint32_t  linesize  = 0;
-
+    uint8_t *gpu_data=nullptr;
+    uint32_t linesize=0;
     if (!gs_stagesurface_map(stagesurface_, &gpu_data, &linesize))
         return false;
-
-    bool published = false;
-
-    {
-        std::lock_guard<std::mutex> lk(buf_mutex_);
-        if (config_epoch_.load() == epoch) {
-            pixel_buf_.resize((size_t)w * h * 4);
-            for (uint32_t row = 0; row < h; ++row) {
-                memcpy(pixel_buf_.data() + (size_t)row * w * 4,
-                       gpu_data            + (size_t)row * linesize,
-                       (size_t)w * 4);
-            }
-            buf_width_  = w;
-            buf_height_ = h;
-            buf_ready_  = true;
-            published = true;
-        }
-    }
-
+    const bool valid=gpu_data && uint64_t(linesize)>=uint64_t(w)*4;
+    if(valid)
+        for(uint32_t row=0;row<h;++row)
+            memcpy(frame->pixels.data()+size_t(row)*w*4,
+                   gpu_data+size_t(row)*linesize,size_t(w)*4);
     gs_stagesurface_unmap(stagesurface_);
-    return published;
+    return valid&&snapshots_.publish(frame,config_epoch_,epoch);
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -548,7 +535,7 @@ void FrameCapture::destroy_graphics()
     obs_enter_graphics();
     reset_identity();
     release_resources();
-    clear_ready_flag();
+    snapshots_.release();
     obs_leave_graphics();
     disconnect_topology();
 }

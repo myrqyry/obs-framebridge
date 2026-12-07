@@ -8,7 +8,8 @@
   ────────────
   • write side  : OBS video/render thread (tick callback)
   • read side   : any thread (Lua scripting, UI)
-  A mutex guards access to the pixel buffer and configuration.
+  Short ownership handoffs and configuration use separate mutexes;
+  pixel scans pin immutable bounded snapshots.
 ===========================================================================*/
 
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <atomic>
 #include "revision-abi.hpp"
 #include "gpu_frame_v1.h"
+#include "pixel-snapshot.hpp"
 
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -81,12 +83,9 @@ private:
     std::atomic<uint64_t> config_epoch_{1};
     void invalidate_config();
 
-    // Pixel buffer — protected by buf_mutex_
-    mutable std::mutex   buf_mutex_;
-    std::vector<uint8_t> pixel_buf_;   // RGBA, row-major
-    uint32_t             buf_width_  = 0;
-    uint32_t             buf_height_ = 0;
-    bool                 buf_ready_  = false;
+    // Bounded immutable snapshots; readers pin a frame without holding
+    // a mutex while scanning/copying pixels.
+    PixelSnapshots snapshots_;
 
     // Graphics resources — only accessed from the graphics thread
     gs_texrender_t  *texrender_    = nullptr;

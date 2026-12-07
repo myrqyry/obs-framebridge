@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <chrono>
 #include <thread>
+#include <limits>
+#include <vector>
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::fflush(stderr); std::_Exit(1); } } while(0)
 static const char *name(void*) {return "FrameBridge test";}
 static void *create(obs_data_t*,obs_source_t *s){return s;}
@@ -44,6 +46,14 @@ int main(){
     uint8_t r,g,b,a;uint32_t w,h;
     auto pixel=[&](bool want_blue){return f.get_pixel(32,32,r,g,b,a)&& (want_blue?b>240&&r<10:r>240&&b<10);};
     f.tick();f.tick();CHECK(pixel(false));
+    std::vector<uint8_t> frame;
+    CHECK(f.get_buffer(frame,w,h)&&w==64&&h==64&&frame.size()==64*64*4);
+    CHECK(f.avg_color(0,0,64,64,r,g,b)&&r>240&&g<10&&b<10);
+    CHECK(f.region_matches_color(0,0,64,64,255,0,0,5));
+    CHECK(f.compare_region_mae(0,0,64,64,frame.data(),64,64)==1.f);
+    CHECK(!f.avg_color(std::numeric_limits<int>::max(),0,64,64,r,g,b));
+    CHECK(!f.region_matches_color(0,std::numeric_limits<int>::max(),64,64,255,0,0,5));
+    CHECK(f.compare_region_mae(0,std::numeric_limits<int>::max(),64,64,frame.data(),64,64)==0.f);
     f.set_source_name("blue");CHECK(!f.get_size(w,h));
     f.tick();CHECK(!f.get_size(w,h));f.tick();CHECK(pixel(true));
     f.set_capture_size(32,32);CHECK(!f.get_size(w,h));

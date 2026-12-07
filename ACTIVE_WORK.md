@@ -69,3 +69,14 @@ passed. Actual AppBridge provider and production FrameCapture code
 passed combined isolated hardware test, four native-size visits and
 no resized visits. No installed plugin change, no frontend/Lua
 acceptance or measured performance claim. See docs/renderloom-integration.md.
+
+## 2026-12-07 — Bounded immutable CPU pixel publication
+
+Three lazy reusable CPU slots; readers pin immutable snapshots and
+do full-frame queries outside the ownership mutex. Drop publication
+rather than wait for a pinned slot. Epoch and full query semantics
+preserved. 5/5 CTests and RTX hardware fixture pass. Concurrent
+reader real AppBridge workload passed, paired capture p50/p95
+1.356/4.070 -> 1.043/3.120 ms, worst 4.997 -> 5.428 ms, aggregate
+reader wall time increased 0.737 -> 1.015 s. No general speedup or
+deadline claim. See docs/renderloom-integration.md. Not installed.
