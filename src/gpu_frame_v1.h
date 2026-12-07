@@ -10,7 +10,10 @@ extern "C" {
 #define SYNAPSE_GPU_FRAME_DECL_V1 "void synapse_gpu_frame_provider_v1(in ptr provider)"
 /* Borrowed opaque SDR RGBA texture, in the provider's OBS graphics context.
  * Consumer holds a strong source reference and graphics ownership throughout
- * visit; no filters, caller effect, or non-SDR context. No ownership transfer.
+ * visit; no caller effect or non-SDR context. Borrow only the raw direct
+ * input: standalone consumers must exclude attached filters; an adjacent
+ * filter may borrow its input only if its current upstream target is the
+ * input source itself (never bypass an upstream filter). No ownership transfer.
  * Read-only GPU commands only: no mutation, retain, map/wait, recursive source
  * rendering, context release or asynchronous use of the pointer. The pointer
  * is valid only in the callback. Same-context GPU command ordering protects
