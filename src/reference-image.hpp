@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 #include <mutex>
+#include <memory>
 
 struct RefImage {
     int                  width  = 0;
@@ -29,15 +30,14 @@ public:
     // Remove a previously loaded image.
     void unload(const std::string &id);
 
-    // Retrieve a pointer to the stored image (nullptr if not found).
-    // Caller must not hold the image past the next load/unload call without
-    // copying — do all work under the lock if multi-threaded.
-    const RefImage *get(const std::string &id) const;
+    // Pin an immutable image (empty if not found). The snapshot remains valid
+    // across replacement or removal, without holding the store lock.
+    std::shared_ptr<const RefImage> get(const std::string &id) const;
 
     // Scale src_image into a new RefImage of (dst_w × dst_h).
     static RefImage scale(const RefImage &src, int dst_w, int dst_h);
 
 private:
     mutable std::mutex store_mutex_;
-    std::unordered_map<std::string, RefImage> images_;
+    std::unordered_map<std::string, std::shared_ptr<const RefImage>> images_;
 };

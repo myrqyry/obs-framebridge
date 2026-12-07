@@ -253,8 +253,18 @@ target_include_directories(obs-framebridge PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
 
-target_link_libraries(obs-framebridge PRIVATE OBS::libobs
-    $<TARGET_NAME_IF_EXISTS:OBS::frontend-api>)
+# Native frontend callbacks are required, not an optional link.
+if(NOT TARGET OBS::frontend-api AND NOT TARGET OBS::obs-frontend-api)
+    find_package(obs-frontend-api CONFIG REQUIRED)
+endif()
+if(TARGET OBS::obs-frontend-api)
+    set(FRAMEBRIDGE_FRONTEND_TARGET OBS::obs-frontend-api)
+elseif(TARGET OBS::frontend-api)
+    set(FRAMEBRIDGE_FRONTEND_TARGET OBS::frontend-api)
+else()
+    message(FATAL_ERROR "OBS frontend API target is missing")
+endif()
+target_link_libraries(obs-framebridge PRIVATE OBS::libobs ${FRAMEBRIDGE_FRONTEND_TARGET})
 
 target_compile_options(obs-framebridge PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wno-unused-parameter>
@@ -324,3 +334,11 @@ add_custom_target(install-plugin
     COMMENT "Installing obs-framebridge to OBS plugin directory"
     VERBATIM
 )
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(reference-lifetime-test tests/reference_lifetime.cpp src/reference-image.cpp)
+    target_include_directories(reference-lifetime-test PRIVATE src third_party)
+    target_link_libraries(reference-lifetime-test PRIVATE OBS::libobs)
+    add_test(NAME reference-lifetime COMMAND reference-lifetime-test "${CMAKE_CURRENT_BINARY_DIR}")
+endif()

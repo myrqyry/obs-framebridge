@@ -161,7 +161,7 @@ static void proc_compare_region(void * /*data*/, calldata_t *cd)
         return;
     }
 
-    const RefImage *ref = g_rs->get(ref_id);
+    const auto ref = g_rs->get(ref_id);
     if (!ref || !ref->valid()) {
         calldata_set_float(cd, "similarity", -1.0);
         return;

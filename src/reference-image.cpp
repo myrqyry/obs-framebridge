@@ -40,9 +40,10 @@ bool ReferenceStore::load(const std::string &id, const std::string &path)
     img.rgba.assign(data, data + (size_t)w * h * 4);
     stbi_image_free(data);
 
+    auto snapshot = std::make_shared<const RefImage>(std::move(img));
     {
         std::lock_guard<std::mutex> lk(store_mutex_);
-        images_[id] = std::move(img);
+        images_[id] = std::move(snapshot);
     }
 
     blog(LOG_INFO,
@@ -58,11 +59,11 @@ void ReferenceStore::unload(const std::string &id)
     blog(LOG_INFO, "[obs-framebridge] Unloaded reference image '%s'", id.c_str());
 }
 
-const RefImage *ReferenceStore::get(const std::string &id) const
+std::shared_ptr<const RefImage> ReferenceStore::get(const std::string &id) const
 {
     std::lock_guard<std::mutex> lk(store_mutex_);
     auto it = images_.find(id);
-    return (it != images_.end()) ? &it->second : nullptr;
+    return (it != images_.end()) ? it->second : nullptr;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
