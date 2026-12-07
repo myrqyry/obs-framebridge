@@ -16,6 +16,7 @@
 #include <vector>
 #include <mutex>
 #include <atomic>
+#include "revision-abi.hpp"
 
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -97,8 +98,26 @@ private:
     uint32_t source_width_ = 0, source_height_ = 0;
     void reset_identity();
 
+    struct Revision {
+        uint64_t generation = 0, revision = 0, topology = 0;
+        bool valid() const { return generation && revision && topology; }
+        bool operator==(const Revision &other) const {
+            return generation == other.generation && revision == other.revision &&
+                   topology == other.topology;
+        }
+    };
+    renderloom_revision_provider_v1 provider_{};
+    Revision staged_revision_{}, published_revision_{};
+    signal_handler_t *topology_signals_ = nullptr;
+    std::atomic<uint64_t> topology_epoch_{1};
+    static void topology_changed(void *context, calldata_t *);
+    void disconnect_topology();
+    void discover_provider(obs_source_t *source);
+    Revision read_revision(obs_source_t *source, uint64_t topology) const;
+    static bool has_filters(obs_source_t *source);
+
     void ensure_resources(uint32_t w, uint32_t h);
     void release_resources();
-    void map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch);
+    bool map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch);
     void clear_ready_flag();
 };

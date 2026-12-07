@@ -25,3 +25,29 @@ No fixed-frame delay guarantees GPU completion; measure stalls and overhead.
 Do not add another UI or implement advanced scene automation unless a concrete
 workflow benefits. Sight already owns neural vision; Soma owns reasoning.
 Existing Lua procedures remain useful independently of both.
+
+## Implemented: direct source revision v1
+
+FrameBridge discovers the optional v1 provider on source/configuration binding.
+The current consumer only recognizes direct input sources with no attached
+filters, valid nonzero generation/revision, enabled source and ordinary SDR
+graphics context without a caller effect. The source reference pins provider
+lifetime during each use. Capture is certified only if revision agrees before
+and after rendering, topology is unchanged, and the stage successfully maps
+and publishes for the current configuration. Unknown or withdrawn providers
+capture normally. There is no mandatory Renderloom runtime dependency.
+
+Filter inventory is enumerated outside graphics ownership before reuse and
+after a candidate capture. Global filter-add/remove signals advance an atomic
+epoch, conservatively invalidating certificates even for unrelated sources.
+An arbitrary concurrent graph edit is not a transactional operation in libobs;
+the next tick rechecks eligibility, and normal one-tick staged latency remains.
+Inventory acquisition may wait on the libobs filter mutex. No lock-free or
+zero-stall claim. Attached filters, HDR and graphics-reset qualification remain
+outside this revision optimization.
+
+The regression uses a real OBS source and a wire-compatible fixture provider
+(not a loaded production Sight/Renderloom provider). It verifies pixel changes,
+stable draw suppression, withdrawal, attached-filter fallback, removal,
+transient add/remove and before/after revision disagreement. Real production
+provider and frontend/Lua acceptance are separate next gates.

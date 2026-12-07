@@ -16,12 +16,72 @@
 // Construction / destruction
 // ────────────────────────────────────────────────────────────────────────────
 
-FrameCapture::FrameCapture() = default;
+FrameCapture::FrameCapture()
+{
+    topology_signals_ = obs_get_signal_handler();
+    if (topology_signals_) {
+        signal_handler_connect(topology_signals_, "source_filter_add", topology_changed, this);
+        signal_handler_connect(topology_signals_, "source_filter_remove", topology_changed, this);
+    }
+}
+
+void FrameCapture::topology_changed(void *context, calldata_t *)
+{
+    static_cast<FrameCapture *>(context)->topology_epoch_.fetch_add(1);
+}
+
+void FrameCapture::disconnect_topology()
+{
+    if (!topology_signals_) return;
+    signal_handler_disconnect(topology_signals_, "source_filter_add", topology_changed, this);
+    signal_handler_disconnect(topology_signals_, "source_filter_remove", topology_changed, this);
+    topology_signals_ = nullptr;
+}
+
+void FrameCapture::discover_provider(obs_source_t *source)
+{
+    provider_ = {};
+    if (!topology_signals_ || obs_source_get_type(source) != OBS_SOURCE_TYPE_INPUT)
+        return;
+    provider_.size = sizeof(provider_);
+    provider_.abi = 1;
+    uint8_t storage[128];
+    calldata_t args;
+    calldata_init_fixed(&args, storage, sizeof(storage));
+    calldata_set_ptr(&args, "provider", &provider_);
+    if (!proc_handler_call(obs_source_get_proc_handler(source),
+                           "renderloom_revision_provider_v1", &args) ||
+        provider_.size != sizeof(provider_) || provider_.abi != 1)
+        provider_ = {};
+}
+
+bool FrameCapture::has_filters(obs_source_t *source)
+{
+    bool found = false;
+    obs_source_enum_filters(source, [](obs_source_t *, obs_source_t *, void *p) {
+        *static_cast<bool *>(p) = true;
+    }, &found);
+    return found;
+}
+
+FrameCapture::Revision FrameCapture::read_revision(obs_source_t *source, uint64_t topology) const
+{
+    Revision result{};
+    if (!provider_.read || topology_epoch_.load() != topology ||
+        !obs_source_enabled(source) || obs_source_removed(source) ||
+        gs_get_effect() || gs_get_color_space() != GS_CS_SRGB)
+        return {};
+    if (provider_.read(provider_.context, &result.generation, &result.revision) != 1)
+        return {};
+    result.topology = topology;
+    return result.valid() ? result : Revision{};
+}
 
 FrameCapture::~FrameCapture()
 {
     // destroy_graphics() must have been called from the graphics thread
     // before the destructor runs.
+    disconnect_topology();
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -69,6 +129,8 @@ void FrameCapture::reset_identity()
     capture_epoch_ = 0;
     source_width_ = source_height_ = 0;
     phase_ = CapturePhase::IDLE;
+    provider_ = {};
+    staged_revision_ = published_revision_ = {};
 }
 
 void FrameCapture::clear_ready_flag()
@@ -262,18 +324,21 @@ void FrameCapture::release_resources()
     res_width_  = 0;
     res_height_ = 0;
     phase_      = CapturePhase::IDLE;
+    staged_revision_ = published_revision_ = {};
 }
 
-void FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
+bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
 {
     // Must be called from the graphics thread.
-    if (!stagesurface_) return;
+    if (!stagesurface_) return false;
 
     uint8_t  *gpu_data  = nullptr;
     uint32_t  linesize  = 0;
 
     if (!gs_stagesurface_map(stagesurface_, &gpu_data, &linesize))
-        return;
+        return false;
+
+    bool published = false;
 
     {
         std::lock_guard<std::mutex> lk(buf_mutex_);
@@ -287,10 +352,12 @@ void FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
             buf_width_  = w;
             buf_height_ = h;
             buf_ready_  = true;
+            published = true;
         }
     }
 
     gs_stagesurface_unmap(stagesurface_);
+    return published;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -315,11 +382,11 @@ void FrameCapture::tick()
 
     obs_source_t *source = en && !sname.empty()
         ? obs_get_source_by_name(sname.c_str()) : nullptr;
-    obs_enter_graphics();
     uint32_t src_w = source ? obs_source_get_width(source) : 0;
     uint32_t src_h = source ? obs_source_get_height(source) : 0;
     if (!source || obs_source_removed(source) || !src_w || !src_h ||
         config_epoch_.load() != epoch) {
+        obs_enter_graphics();
         reset_identity();
         release_resources();
         clear_ready_flag();
@@ -337,10 +404,17 @@ void FrameCapture::tick()
         source_width_ = src_w;
         source_height_ = src_h;
         clear_ready_flag();
+        discover_provider(source);
     } else {
         obs_weak_source_release(owner);
     }
 
+    // Enumeration locks OBS's filter inventory. Never take that lock while
+    // holding graphics ownership. The global mutation epoch also rejects
+    // add/remove cycles between the two inventories.
+    const auto topology = topology_epoch_.load();
+    const bool eligible = provider_.read && !has_filters(source);
+    obs_enter_graphics();
     ensure_resources(cap_w, cap_h);
     if (!texrender_ || !stagesurface_) {
         obs_leave_graphics();
@@ -350,8 +424,22 @@ void FrameCapture::tick()
     }
 
     if (phase_ == CapturePhase::STAGED) {
-        map_staged_frame(cap_w, cap_h, epoch);
+        published_revision_ = map_staged_frame(cap_w, cap_h, epoch)
+            ? staged_revision_ : Revision{};
+        phase_ = CapturePhase::IDLE;
+        staged_revision_ = {};
     }
+
+    const auto before = eligible ? read_revision(source, topology) : Revision{};
+    if (before.valid() && before == published_revision_ &&
+        config_epoch_.load() == epoch) {
+        obs_leave_graphics();
+        obs_source_release(source);
+        return;
+    }
+    // Once certification is lost, normal capture resumes. Only the next
+    // successfully mapped, independently validated stage can certify reuse.
+    published_revision_ = {};
 
     gs_texrender_reset(texrender_);
     bool rendered = false;
@@ -388,7 +476,12 @@ void FrameCapture::tick()
         phase_ = CapturePhase::IDLE;
     }
 
+    const auto after = before.valid() ? read_revision(source, topology) : Revision{};
     obs_leave_graphics();
+    if (phase_ == CapturePhase::STAGED && before.valid() && before == after &&
+        !has_filters(source) && topology_epoch_.load() == topology &&
+        config_epoch_.load() == epoch)
+        staged_revision_ = before;
     obs_source_release(source);
 }
 
@@ -403,4 +496,5 @@ void FrameCapture::destroy_graphics()
     release_resources();
     clear_ready_flag();
     obs_leave_graphics();
+    disconnect_topology();
 }

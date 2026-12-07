@@ -38,3 +38,22 @@ obs_source_filter_count alone is not a synchronized topology proof. Use
 a lifecycle-safe topology binding and actual fixture before suppressing
 capture. Keep normal capture on unknown or changing providers. No Renderloom
 changes, no capture speedup or nonblocking GPU map claim.
+
+## Optional direct-source revision consumer (2026-12-06)
+
+RED actual libobs fixture: unchanged certified input still drew on every tick.
+GREEN: optional revision v1 discovery on identity/configuration binding;
+opaque SDR direct input only, no attached filters, source lifetime pinned,
+before/after revision validation, successful map required before reuse.
+Ordinary capture resumes on unavailable provider or filter attachment;
+global add/remove epoch rejects transient topology edits. Filter inventory
+uses public libobs enumeration outside graphics ownership (can still wait).
+No shared texture API or mandatory Renderloom dependency.
+Software GL CTest 3/3 repeated five times (15/15 executions); physical
+RTX 2070 SUPER lifecycle and revision fixtures both pass, zero additional
+stable draws, 12 filtered draws in the tested sequence. Native module builds
+and resolves all linked symbols. No production provider, loaded frontend
+module/Lua, simultaneous graph-edit stress, GPU timing or HDR qualification.
+No installed binary changes, publication, or edits to Renderloom.
+Next: real Sight producer integration and native frontend/Lua acceptance;
+then reduce readback/CPU contention using immutable bounded snapshots.
