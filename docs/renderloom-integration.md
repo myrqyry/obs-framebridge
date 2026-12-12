@@ -16,10 +16,11 @@ Keep CPU readback and legacy Lua API in FrameBridge. Do not add CPU readback
 to Renderloom. Source lifecycle, render context, callback lifetime, and stale
 staged result rejection require real libobs tests before enabling reuse.
 
-Later, consider a shared GPU artifact lease and ROI pass only once ownership,
-color/format, readiness, retirement and resource budgeting have concrete
-contracts and demonstrated net savings. Renderloom currently has revision
-and texture reuse infrastructure, not a production shared texture/ROI API.
+The implemented optional native-size GPU staging path below uses the scoped
+Synapse texture visitor rather than a retained GPU lease. A general shared
+GPU artifact lease or ROI pass remains future work: it needs explicit
+ownership, color/format, readiness, retirement, resource budgeting and
+measured benefit.
 No fixed-frame delay guarantees GPU completion; measure stalls and overhead.
 
 Do not add another UI or implement advanced scene automation unless a concrete
