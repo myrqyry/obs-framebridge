@@ -1,7 +1,7 @@
 /*===========================================================================
   plugin-main.cpp — OBS module entry point for obs-framebridge
   ---------------------------------------------------------------------------
-  Exposes a settings panel under OBS → Tools → obs-framebridge where the
+  Optionally exposes a Qt6 inspector under OBS → Docks → FrameBridge where the
   user can choose:
     • which source/scene to capture
     • capture resolution
@@ -16,6 +16,9 @@
 #include "frame-capture.hpp"
 #include "reference-image.hpp"
 #include "lua-api.hpp"
+#ifdef FRAMEBRIDGE_INSPECTOR
+#include "inspection-dock.hpp"
+#endif
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-framebridge", "en-US")
@@ -29,6 +32,7 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-framebridge", "en-US")
 static FrameCapture   *g_fc = nullptr;
 static ReferenceStore *g_rs = nullptr;
 static std::atomic_bool g_obs_finished_loading{false};
+static bool g_exited=false;
 
 // Number of ticks to skip after FINISHED_LOADING before starting capture.
 // Gives the OBS render pipeline a few frames to finish initialising sources
@@ -86,6 +90,9 @@ bool obs_module_load(void)
     g_rs = new ReferenceStore();
 
     lua_api_register(g_fc, g_rs);
+#ifdef FRAMEBRIDGE_INSPECTOR
+    inspection_dock_register(g_fc);
+#endif
 
     obs_add_tick_callback(on_tick, nullptr);
     obs_frontend_add_event_callback(on_frontend_event, nullptr);
@@ -112,7 +119,10 @@ void obs_module_unload(void)
     g_obs_finished_loading.store(false, std::memory_order_release);
 
     obs_remove_tick_callback(on_tick, nullptr);
-    obs_frontend_remove_event_callback(on_frontend_event, nullptr);
+    if(!g_exited)obs_frontend_remove_event_callback(on_frontend_event, nullptr);
+#ifdef FRAMEBRIDGE_INSPECTOR
+    inspection_dock_unregister();
+#endif
 
     lua_api_unregister();
 
@@ -131,132 +141,27 @@ void obs_module_unload(void)
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// Settings UI helpers
-// ────────────────────────────────────────────────────────────────────────────
-
-// Populate the source-name dropdown from the current scene collection.
-static bool populate_sources(obs_properties_t *props,
-                              obs_property_t   *prop,
-                              obs_data_t       * /*settings*/)
-{
-    obs_property_list_clear(prop);
-
-    // Add a blank entry (no capture)
-    obs_property_list_add_string(prop, "(none)", "");
-
-    // Enumerate all sources
-    obs_enum_sources([](void *param, obs_source_t *src) -> bool {
-        obs_property_t *p = static_cast<obs_property_t*>(param);
-        const char *name = obs_source_get_name(src);
-        obs_property_list_add_string(p, name, name);
-        return true;                           // continue enumeration
-    }, prop);
-
-    UNUSED_PARAMETER(props);
-    return true;
-}
-
-// Apply UI values to the FrameCapture instance.
-// Called from framebridge_get_properties refresh callbacks and on load.
-static void apply_settings(obs_data_t *settings)
-{
-    if (!g_fc || !settings) return;
-
-    const char *src = obs_data_get_string(settings, S_SOURCE_NAME);
-    int         w   = (int)obs_data_get_int(settings, S_CAP_WIDTH);
-    int         h   = (int)obs_data_get_int(settings, S_CAP_HEIGHT);
-    bool        en  = obs_data_get_bool(settings, S_ENABLED);
-
-    g_fc->set_source_name(src);
-    if (w > 0 && h > 0)
-        g_fc->set_capture_size((uint32_t)w, (uint32_t)h);
-    g_fc->set_enabled(en);
-}
-
-// Callback wired to OBS settings "modified" so changes apply live.
-static bool on_settings_modified(obs_properties_t * /*props*/,
-                                  obs_property_t   * /*prop*/,
-                                  obs_data_t        *settings)
-{
-    apply_settings(settings);
-    return true;
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// obs_module_*  settings / properties
-// ────────────────────────────────────────────────────────────────────────────
-
-// OBS calls obs_module_set_locale, obs_module_free_locale automatically via
-// OBS_MODULE_USE_DEFAULT_LOCALE. For script-accessible settings we use the
-// *_frontend* configuration API through the tools menu if we had a dock.
-// For now we embed settings via the module settings callbacks below, which
-// OBS exposes in future as module-level settings in the UI.
-
-// These are also set automatically by obs_module_load via the proc API.
-// The settings object is persisted by OBS per session.
-
-extern "C" {
-
-obs_data_t *obs_module_config_path_data(void)
-{
-    return nullptr;  // reserved for future per-session persistence
-}
-
-// Called by OBS to get the UI property definition for this module.
-void framebridge_get_properties(obs_properties_t *props)
-{
-    // Source selector
-    obs_property_t *p_source = obs_properties_add_list(
-        props,
-        S_SOURCE_NAME,
-        obs_module_text("SourceName"),
-        OBS_COMBO_TYPE_LIST,
-        OBS_COMBO_FORMAT_STRING);
-
-    obs_property_set_modified_callback(p_source, populate_sources);
-    populate_sources(props, p_source, nullptr);  // fill on first show
-
-    // Capture width
-    obs_property_t *p_w = obs_properties_add_int(props,
-        S_CAP_WIDTH,
-        obs_module_text("CaptureWidth"),
-        64, 3840, 16);
-
-    // Capture height
-    obs_property_t *p_h = obs_properties_add_int(props,
-        S_CAP_HEIGHT,
-        obs_module_text("CaptureHeight"),
-        36, 2160, 9);
-
-    // Enable toggle
-    obs_property_t *p_en = obs_properties_add_bool(props,
-        S_ENABLED,
-        obs_module_text("EnableCapture"));
-
-    // Wire live-apply callback to every property
-    obs_property_set_modified_callback(p_source, on_settings_modified);
-    obs_property_set_modified_callback(p_w,      on_settings_modified);
-    obs_property_set_modified_callback(p_h,      on_settings_modified);
-    obs_property_set_modified_callback(p_en,     on_settings_modified);
-}
-
-}  // extern "C"
-
-// ────────────────────────────────────────────────────────────────────────────
 // Frontend event hook — load defaults and react to scene-collection changes
 // ────────────────────────────────────────────────────────────────────────────
 
 static void on_frontend_event(enum obs_frontend_event event, void * /*data*/)
 {
+#ifdef FRAMEBRIDGE_INSPECTOR
+    inspection_dock_event(event);
+#endif
     switch (event) {
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
         g_stable_ticks.store(0, std::memory_order_relaxed);
         g_obs_finished_loading.store(true, std::memory_order_release);
         blog(LOG_INFO,
              "[obs-framebridge] OBS finished loading — "
-             "plugin ready. Configure via Tools > obs-framebridge.");
+             "plugin ready.");
         break;
 
+    case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:
+        g_obs_finished_loading.store(false,std::memory_order_release);
+        break;
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
         // The user switched scene collection: reset capture so we don't keep
         // a stale source pointer.
@@ -265,6 +170,10 @@ static void on_frontend_event(enum obs_frontend_event event, void * /*data*/)
              "[obs-framebridge] Scene collection changed — source reset.");
         break;
 
+    case OBS_FRONTEND_EVENT_EXIT:
+        g_exited=true;
+        g_obs_finished_loading.store(false,std::memory_order_release);
+        break;
     default:
         break;
     }

@@ -28,12 +28,12 @@ It hooks directly into OBS's render pipeline and exposes a clean, thread-safe, L
  OBS Render Thread          obs-framebridge               Your Lua Script
  ─────────────────          ───────────────               ───────────────
  [Scene / Source]  ──GPU──▶  FrameCapture  ──CPU buffer──▶  get_pixel()
-                            (every frame)                   avg_color()
+                            (at chosen cadence)             avg_color()
                                                             compare_region()
                                                             → switch scene ✓
 ```
 
-Every frame, the plugin captures the GPU output of a configured OBS source into a CPU-side RGBA pixel buffer. Your Lua scripts can then interrogate this buffer at any time through OBS's built-in `proc_handler` interface — no custom Lua bindings, no native module loading.
+At the configured capture cadence, the plugin captures the GPU output of a configured OBS source into a CPU-side RGBA pixel buffer. Your Lua scripts can then interrogate this buffer at any time through OBS's built-in `proc_handler` interface — no custom Lua bindings, no native module loading.
 
 ---
 
@@ -45,12 +45,39 @@ Every frame, the plugin captures the GPU output of a configured OBS source into 
 | **Region average colour** | Average colour of an arbitrary rectangle |
 | **Colour matching** | Check whether a region matches a target colour within a tolerance |
 | **Template matching** | Compare a region against a reference image (PNG/JPEG) using MAE similarity |
-| **Reference image store** | Load images from disk by ID; reuse across multiple comparisons |
+| **Reference image store** | Load images by ID; bounded LRU cache reuses scaled templates |
 | **On-demand screenshots** | Render *any* scene to a PNG — even if it is not currently active |
-| **Thread-safe** | Pixel buffer is protected by a mutex; safe to query from any thread |
+| **Thread-safe** | Readers pin immutable, bounded CPU snapshots without holding the ownership mutex during pixel scans |
 | **Pure Lua integration** | Uses OBS's standard `proc_handler` — works in any OBS Lua script |
 
 ---
+
+## Visual inspector (local downstream)
+
+Open **Docks → FrameBridge** in a Qt6-enabled build. Choose a scene or
+video source, capture dimensions and a maximum sampling cadence, then
+Apply. The dock defaults to a 640 × 360, 10 Hz capture when you configure
+it, and does not start capture on an unconfigured collection.
+
+The preview displays the actual published CPU pixels. Hover to inspect
+RGB and luma, drag to select pixel coordinates, Copy ROI for Lua, or
+Freeze the current preview. Hidden docks release their preview snapshot
+and stop preview updates; headless capture remains active. The status
+reports mapped pixel bytes per second, publications and pool-pressure
+drops; it is not a direct measurement of PCIe traffic.
+
+Explicitly applied settings are saved with the OBS scene collection.
+The inspector binds by source UUID, so a rename does not change the
+selected source. Missing sources are not silently rebound by name.
+The existing Lua procedures retain name-based selection; script changes
+affect the shared live capture but do not replace saved inspector
+settings. Existing scripts without an inspector configuration retain
+their every-tick capture default (rate 0).
+
+The optional Qt6 dock builds by default when Qt6 Widgets is available;
+`-DFRAMEBRIDGE_INSPECTOR=OFF` builds only the existing scripting core.
+Multiple independent watchers, GPU-only ROI packing, automatic rules
+and asynchronous screenshots are not implemented by this change.
 
 ## Lua API Reference
 
@@ -124,6 +151,17 @@ Compares a live region against a pre-loaded reference image using Mean Absolute 
 |---|---|---|
 | `similarity` | float | `1.0` = identical, `0.0` = completely different, `-1.0` = error |
 
+#### `framebuffer_compare_region_masked`
+
+Uses the same arguments as `framebuffer_compare_region`, but excludes
+reference pixels with alpha below 128 from both error and denominator.
+Returns -1 for an empty mask or invalid region. The original comparison
+continues to ignore alpha and uses its existing RGB MAE formula.
+Scaled reference images are cached by ID and dimensions with a
+32-entry / 32 MiB retained-cache budget; replacement or unload invalidates
+the cached entries. Already pinned readers remain valid. Reference
+dimensions are bounded to 16 Mi pixels.
+
 #### `framebuffer_load_reference`
 | Input | Type | Description |
 |---|---|---|
@@ -134,8 +172,8 @@ Compares a live region against a pre-loaded reference image using Mean Absolute 
 |---|---|
 | `success` | int — `1` ok / `0` fail |
 
-#### `framebuffer_take_screenshot`
-Renders a named OBS scene on demand and saves the result as a PNG — even if the scene is not currently live.
+#### `framebuffer_render_scene`
+Renders a named OBS scene on demand and saves the result as a PNG — even if the scene is not currently live. This is the existing synchronous screenshot procedure; `framebuffer_screenshot` saves the latest capture.
 
 | Input | Type | Description |
 |---|---|---|

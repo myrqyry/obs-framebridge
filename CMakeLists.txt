@@ -265,6 +265,18 @@ else()
     message(FATAL_ERROR "OBS frontend API target is missing")
 endif()
 target_link_libraries(obs-framebridge PRIVATE OBS::libobs ${FRAMEBRIDGE_FRONTEND_TARGET})
+option(FRAMEBRIDGE_INSPECTOR "Build the Qt6 visual inspection dock" ON)
+if(FRAMEBRIDGE_INSPECTOR)
+    find_package(Qt6 COMPONENTS Widgets QUIET)
+    if(TARGET Qt6::Widgets)
+        target_sources(obs-framebridge PRIVATE src/inspection-dock.cpp)
+        target_link_libraries(obs-framebridge PRIVATE Qt6::Widgets)
+        target_compile_definitions(obs-framebridge PRIVATE FRAMEBRIDGE_INSPECTOR=1)
+    else()
+        message(WARNING "Qt6 Widgets unavailable: building FrameBridge without the inspector dock")
+    endif()
+endif()
+
 
 target_compile_options(obs-framebridge PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wno-unused-parameter>

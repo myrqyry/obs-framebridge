@@ -1,5 +1,39 @@
 # Active work
 
+## 2026-12-12 — Loupe blueprint: cadence, references, visual inspector
+
+Local downstream only (no competing project or publication). Core:
+opt-in 0/every-tick or 1–60 Hz maximum stage cadence, pending map still
+next tick, identity validation every tick, idle unbound path skips
+graphics. UUID binding for inspector with existing Lua name setters
+retained. Immutable reference scale LRU: 32 entries/32 MiB cache
+retention, 16 Mi-pixel dimension ceiling, old-generation concurrent
+readers retain their snapshots, reload/unload invalidates cache. New
+opt-in framebuffer_compare_region_masked (alpha >=128, empty/invalid -1)
+does not change legacy RGB MAE. RED compile-time API tests, GREEN actual
+libobs cadence, rename/removal/same-name decoy, snapshot pin, cache
+lifetime and masked/legacy score tests. Existing GPU revision/visitor
+fixtures still pass. CTest 5/5 software GL.
+Qt6 optional inspector Docks > FrameBridge: source UUID choice, explicit
+Apply, capture size/rate/enabled, live pinned preview, pixel RGB/luma,
+drag ROI/clipboard, freeze, visibility gating and mapped-byte/publication/
+pool-drop counters. Saved applied settings per scene collection, unknown
+payload retained, separate from script overrides. Removed obsolete
+unreachable property export, corrected screenshot procedure documentation.
+Real loaded OBS32 isolated native probe 17/17 across initial/restart:
+dock, actual proc pixels, PNG alpha mask, live status, ROI, rename,
+empty new collection and restored settings. First probe held source
+references during switch (fixed fixture); second passed all 12 initial
+assertions but runner expected 11 (corrected). Final run clean exit both
+phases. Scratch staged on Windows, successful directory removed.
+No installed runtime modification or upstream push. Current limitations:
+single shared capture, full-frame staging, no normalized persisted ROIs,
+no saved reference crop, no automatic rules, no async screenshot queue,
+no Lua helper/signal bridge, no new hardware performance or other OS
+qualification. Next independent watcher registry with bounded cadence/
+resource budgets, then GPU ROI staging and visual crop authoring.
+
+
 Local downstream established from upstream 31cad6b on 2026-12-06.
 First fixes: immutable shared ownership for reference image readers across
 replacement/unload; explicit link to the canonical OBS frontend API CMake

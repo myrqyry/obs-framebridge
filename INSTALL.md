@@ -76,7 +76,7 @@ sha256sum -c obs-framebridge-linux-x64-X.X.X.tar.gz.sha256
 
 ## Verify the plugin loaded
 
-After restarting OBS, open the **Tools** menu — you should see **OBS FrameBridge** listed there.
+After restarting OBS, open **Docks → FrameBridge** if the module was built with Qt6 Widgets. Headless builds expose the Lua procedures without a dock. Do not install this downstream build alongside the upstream module (their global procedure names collide).
 
 Alternatively, load the test script from the `test/` folder:
 
