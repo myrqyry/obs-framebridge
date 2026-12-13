@@ -10,7 +10,9 @@
 static const char *name(void*) {return "FrameBridge test";}
 static void *create(obs_data_t*,obs_source_t *s){return s;}
 static uint32_t dimension(void*){return 64;}
+static std::atomic<unsigned> draws{0};
 static void render(void *p,gs_effect_t*) {
+    ++draws;
     auto *s=static_cast<obs_source_t*>(p);
     auto *settings=obs_source_get_settings(s);
     bool blue=obs_data_get_bool(settings,"blue");
@@ -51,6 +53,13 @@ int main(){
     CHECK(f.avg_color(0,0,64,64,r,g,b)&&r>240&&g<10&&b<10);
     CHECK(f.region_matches_color(0,0,64,64,255,0,0,5));
     CHECK(f.compare_region_mae(0,0,64,64,frame.data(),64,64)==1.f);
+    const uint8_t mask[]={255,0,0,255,0,0,255,0};
+    CHECK(f.compare_region_mae(0,0,2,1,mask,2,1)<1.f);
+    CHECK(f.compare_region_masked_mae(0,0,2,1,mask,2,1)==1.f);
+    const uint8_t empty[]={255,0,0,0,0,0,255,127};
+    CHECK(f.compare_region_masked_mae(0,0,2,1,empty,2,1)==-1.f);
+    CHECK(f.compare_region_masked_mae(63,63,2,1,mask,2,1)==-1.f);
+    CHECK(f.compare_region_masked_mae(0,0,2,1,mask,1,1)==-1.f);
     CHECK(!f.avg_color(std::numeric_limits<int>::max(),0,64,64,r,g,b));
     CHECK(!f.region_matches_color(0,std::numeric_limits<int>::max(),64,64,255,0,0,5));
     CHECK(f.compare_region_mae(0,std::numeric_limits<int>::max(),64,64,frame.data(),64,64)==0.f);
@@ -71,6 +80,28 @@ int main(){
     CHECK(f.get_pixel(16,16,r,g,b,a)&&b>240&&r<10);
     f.set_source_name("blue");f.set_capture_size(32,32);f.set_enabled(true);
     CHECK(f.get_size(w,h)&&w==32&&h==32);
+    f.set_capture_hz(5);
+    auto prior=draws.load();
+    f.tick();f.tick();CHECK(f.get_size(w,h));
+    for(int i=0;i<10;++i)f.tick();
+    CHECK(draws.load()==prior+1);
+    std::this_thread::sleep_for(std::chrono::milliseconds(220));
+    f.tick();f.tick();CHECK(draws.load()==prior+2);
+    f.set_source_name("red");CHECK(!f.get_size(w,h));
+    f.tick();f.tick();CHECK(f.get_pixel(16,16,r,g,b,a)&&r>240&&b<10);
+    f.set_capture_hz(0);prior=draws.load();
+    f.tick();f.tick();CHECK(draws.load()==prior+2);
+    const std::string uuid=obs_source_get_uuid(red);
+    f.configure_uuid(uuid,32,32,true,10);
+    f.tick();f.tick();CHECK(f.get_pixel(16,16,r,g,b,a)&&r>240&&b<10);
+    auto pinned=f.snapshot();CHECK(pinned && pinned->width==32);
+    obs_source_set_name(red,"renamed red");
+    f.tick();CHECK(f.get_size(w,h));
+    obs_source_remove(red);
+    auto *decoy=source("renamed red",true);
+    f.tick();CHECK(!f.get_size(w,h));
+    CHECK(pinned->pixels[0]>240);
+    obs_source_release(decoy);
     f.destroy_graphics();obs_source_release(red);obs_source_release(replacement);
     obs_shutdown();std::puts("CAPTURE_LIFECYCLE_PASS");
 }

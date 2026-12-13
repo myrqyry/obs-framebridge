@@ -8,6 +8,7 @@
 #include <algorithm>
 
 #include <obs-module.h>
+#include <util/platform.h>
 #include <graphics/graphics.h>
 #include <graphics/vec4.h>
 #include <graphics/matrix4.h>
@@ -100,7 +101,8 @@ void FrameCapture::set_source_name(const char *name)
 {
     std::lock_guard<std::mutex> lk(cfg_mutex_);
     const std::string next = name ? name : "";
-    if (source_name_ == next) return;
+    if (source_name_ == next && source_uuid_.empty()) return;
+    source_uuid_.clear();
     source_name_ = next;
     invalidate_config();
 }
@@ -124,17 +126,53 @@ void FrameCapture::set_enabled(bool enabled)
     invalidate_config();
 }
 
+void FrameCapture::set_capture_hz(unsigned hz)
+{
+    if(hz>60)return;
+    std::lock_guard<std::mutex> lock(cfg_mutex_);
+    if(cfg_hz_==hz)return;
+    cfg_hz_=hz;
+    invalidate_config();
+}
+
+unsigned FrameCapture::capture_hz() const
+{
+    std::lock_guard<std::mutex> lock(cfg_mutex_);
+    return cfg_hz_;
+}
+
+FrameCapture::Configuration FrameCapture::configuration() const
+{
+    std::lock_guard<std::mutex> lock(cfg_mutex_);
+    return {source_name_,source_uuid_,cfg_width_,cfg_height_,enabled_,cfg_hz_};
+}
+
+bool FrameCapture::configure_uuid(const std::string &uuid,uint32_t w,uint32_t h,bool enabled,unsigned hz)
+{
+    if(!w || !h || uint64_t(w)*h>16*1024*1024 || hz>60)return false;
+    std::lock_guard<std::mutex> lock(cfg_mutex_);
+    if(source_uuid_==uuid && source_name_.empty() && cfg_width_==w &&
+       cfg_height_==h && enabled_==enabled && cfg_hz_==hz)return true;
+    source_uuid_=uuid;source_name_.clear();cfg_width_=w;cfg_height_=h;
+    enabled_=enabled;cfg_hz_=hz;
+    invalidate_config();
+    return true;
+}
+
 void FrameCapture::invalidate_config()
 {
     config_epoch_.fetch_add(1);
+    identity_epoch_.fetch_add(1);
     clear_ready_flag();
 }
 
 void FrameCapture::reset_identity()
 {
+    identity_epoch_.fetch_add(1);
     if (capture_owner_) obs_weak_source_release(capture_owner_);
     capture_owner_ = nullptr;
     capture_epoch_ = 0;
+    last_stage_ns_ = 0;
     source_width_ = source_height_ = 0;
     phase_ = CapturePhase::IDLE;
     provider_ = {};
@@ -264,7 +302,15 @@ bool FrameCapture::region_matches_color(int x, int y, int w, int h,
 
 float FrameCapture::compare_region_mae(int x, int y, int w, int h,
                                        const uint8_t *ref_rgba,
-                                       int /*ref_w*/, int /*ref_h*/) const
+                                       int ref_w, int ref_h) const
+{
+    return compare_region_impl(x,y,w,h,ref_rgba,ref_w,ref_h,false);
+}
+float FrameCapture::compare_region_masked_mae(int x,int y,int w,int h,const uint8_t *ref,int ref_w,int ref_h) const
+{
+    return compare_region_impl(x,y,w,h,ref,ref_w,ref_h,true);
+}
+float FrameCapture::compare_region_impl(int x,int y,int w,int h,const uint8_t *ref_rgba,int ref_w,int ref_h,bool masked) const
 {
     // ref_rgba is expected to have been scaled to w×h by the caller.
     const auto frame=snapshots_.read();
@@ -273,24 +319,27 @@ float FrameCapture::compare_region_mae(int x, int y, int w, int h,
         || uint64_t(x) + uint64_t(w) > frame->width
         || uint64_t(y) + uint64_t(h) > frame->height
         || uint64_t(y)+uint64_t(h)>INT32_MAX
-        || !ref_rgba)
-        return 0.0f;
+        || !ref_rgba || ref_w!=w || ref_h!=h)
+        return masked?-1.f:0.f;
 
-    uint64_t total_err = 0;
+    uint64_t total_err = 0, count=0;
     for (int row = 0; row < h; ++row) {
         const uint8_t *src = frame->pixels.data()
                              + ((size_t)(y + row) * frame->width + x) * 4;
         const uint8_t *ref = ref_rgba + (size_t)row * w * 4;
         for (int col = 0; col < w; ++col, src += 4, ref += 4) {
+            if(masked && ref[3]<128)continue;
+            ++count;
             total_err += (uint64_t)std::abs((int)src[0] - (int)ref[0]);
             total_err += (uint64_t)std::abs((int)src[1] - (int)ref[1]);
             total_err += (uint64_t)std::abs((int)src[2] - (int)ref[2]);
-            // Ignore alpha channel for the similarity score
+            // Alpha is a mask only in opt-in mode, never an RGB channel.
         }
     }
 
     // MAE per channel, normalise to [0..1], invert so 1=identical
-    double mae  = (double)total_err / ((double)w * h * 3);
+    if(!count)return -1.f;
+    double mae  = (double)total_err / (double(count) * 3);
     double sim  = 1.0 - (mae / 255.0);
     return (float)std::max(0.0, std::min(1.0, sim));
 }
@@ -343,7 +392,7 @@ bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
     // make capture wait for its scan or copy; drop if all slots are pinned.
     if (!stagesurface_ || config_epoch_.load()!=epoch) return false;
     auto frame=snapshots_.acquire(w,h);
-    if(!frame)return false;
+    if(!frame){dropped_.fetch_add(1);return false;}
 
     uint8_t *gpu_data=nullptr;
     uint32_t linesize=0;
@@ -355,7 +404,10 @@ bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
             memcpy(frame->pixels.data()+size_t(row)*w*4,
                    gpu_data+size_t(row)*linesize,size_t(w)*4);
     gs_stagesurface_unmap(stagesurface_);
-    return valid&&snapshots_.publish(frame,config_epoch_,epoch);
+    if(valid)transfer_bytes_.fetch_add(uint64_t(w)*h*4);
+    const bool published=valid&&snapshots_.publish(frame,config_epoch_,epoch);
+    if(published)publications_.fetch_add(1);
+    return published;
 }
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -365,25 +417,33 @@ bool FrameCapture::map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch)
 void FrameCapture::tick()
 {
     // Snapshot config quickly so we don't hold cfg_mutex_ across graphics ops
-    std::string sname;
+    std::string sname,uuid;
     uint32_t    cap_w, cap_h;
+    unsigned hz;
     bool        en;
     uint64_t epoch;
     {
         std::lock_guard<std::mutex> lk(cfg_mutex_);
         sname = source_name_;
+        uuid = source_uuid_;
         cap_w = cfg_width_;
         cap_h = cfg_height_;
         en    = enabled_;
+        hz = cfg_hz_;
         epoch = config_epoch_.load();
     }
 
-    obs_source_t *source = en && !sname.empty()
-        ? obs_get_source_by_name(sname.c_str()) : nullptr;
+    obs_source_t *source = !en ? nullptr : !uuid.empty() ?
+        obs_get_source_by_uuid(uuid.c_str()) : !sname.empty() ?
+        obs_get_source_by_name(sname.c_str()) : nullptr;
     uint32_t src_w = source ? obs_source_get_width(source) : 0;
     uint32_t src_h = source ? obs_source_get_height(source) : 0;
     if (!source || obs_source_removed(source) || !src_w || !src_h ||
         config_epoch_.load() != epoch) {
+        if(!capture_owner_ && !texrender_ && !stagesurface_){
+            if(source)obs_source_release(source);
+            return;
+        }
         obs_enter_graphics();
         reset_identity();
         release_resources();
@@ -405,6 +465,15 @@ void FrameCapture::tick()
         discover_provider(source);
     } else {
         obs_weak_source_release(owner);
+    }
+
+    const auto now=os_gettime_ns();
+    const bool due=!hz || !last_stage_ns_ || now-last_stage_ns_>=1000000000ULL/hz;
+    // Always check identity, and map pending stages on the next video
+    // tick even when the next render is not due yet.
+    if(!due && phase_==CapturePhase::IDLE){
+        obs_source_release(source);
+        return;
     }
 
     // Enumeration locks OBS's filter inventory. Never take that lock while
@@ -440,6 +509,12 @@ void FrameCapture::tick()
         staged_gpu_topology_ = 0;
     }
 
+    if(!due){
+        obs_leave_graphics();
+        obs_source_release(source);
+        return;
+    }
+    last_stage_ns_=now;
     const auto before = eligible ? read_revision(source, topology) : Revision{};
     if (before.valid() && before == published_revision_ &&
         config_epoch_.load() == epoch) {

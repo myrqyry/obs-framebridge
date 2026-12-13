@@ -143,7 +143,7 @@ static void proc_region_matches_color(void * /*data*/, calldata_t *cd)
 // framebuffer_compare_region(in int x, in int y, in int w, in int h,
 //                             in string ref_id)
 //   → out float similarity   (0.0 … 1.0;  -1.0 on error)
-static void proc_compare_region(void * /*data*/, calldata_t *cd)
+static void compare_region(calldata_t *cd,bool masked)
 {
     if (!capture_available() || !refs_available()) {
         calldata_set_float(cd, "similarity", -1.0);
@@ -161,25 +161,18 @@ static void proc_compare_region(void * /*data*/, calldata_t *cd)
         return;
     }
 
-    const auto ref = g_rs->get(ref_id);
+    const auto ref = g_rs->get_scaled(ref_id,w,h);
     if (!ref || !ref->valid()) {
         calldata_set_float(cd, "similarity", -1.0);
         return;
     }
-
-    // Scale the reference to the target region size if needed
-    RefImage scaled;
-    const uint8_t *ref_data = nullptr;
-    if (ref->width == w && ref->height == h) {
-        ref_data = ref->rgba.data();
-    } else {
-        scaled   = ReferenceStore::scale(*ref, w, h);
-        ref_data = scaled.rgba.data();
-    }
-
-    float sim = g_fc->compare_region_mae(x, y, w, h, ref_data, w, h);
+    float sim = masked?g_fc->compare_region_masked_mae(x,y,w,h,ref->rgba.data(),w,h):
+        g_fc->compare_region_mae(x,y,w,h,ref->rgba.data(),w,h);
     calldata_set_float(cd, "similarity", (double)sim);
 }
+
+static void proc_compare_region(void *,calldata_t *cd){compare_region(cd,false);}
+static void proc_compare_region_masked(void *,calldata_t *cd){compare_region(cd,true);}
 
 // framebuffer_load_reference(in string id, in string path)
 //   → out int success   (1=ok, 0=fail)
@@ -351,6 +344,10 @@ void lua_api_register(FrameCapture *fc, ReferenceStore *rs)
         proc_compare_region, nullptr);
 
     proc_handler_add(ph,
+        "void framebuffer_compare_region_masked(int x; int y; int w; int h; string ref_id; out float similarity)",
+        proc_compare_region_masked, nullptr);
+
+    proc_handler_add(ph,
         "void framebuffer_load_reference(string id; string path; out int success)",
         proc_load_reference, nullptr);
 
@@ -383,7 +380,7 @@ void lua_api_register(FrameCapture *fc, ReferenceStore *rs)
         proc_render_scene, nullptr);
 
     blog(LOG_INFO,
-         "[obs-framebridge] Lua API registered (13 procedures)");
+         "[obs-framebridge] Lua API registered (14 procedures)");
 }
 
 void lua_api_unregister()

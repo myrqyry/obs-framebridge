@@ -35,6 +35,21 @@ public:
     void set_source_name(const char *name);
     void set_capture_size(uint32_t width, uint32_t height);
     void set_enabled(bool enabled);
+    void set_capture_hz(unsigned hz); // 0 retains every-video-tick legacy behavior
+    unsigned capture_hz() const;
+    struct Configuration {
+        std::string name,uuid;
+        uint32_t width,height;
+        bool enabled;
+        unsigned hz;
+    };
+    Configuration configuration() const;
+    bool configure_uuid(const std::string &uuid,uint32_t w,uint32_t h,bool enabled,unsigned hz);
+    PixelSnapshots::Readable snapshot() const {return snapshots_.read();}
+    uint64_t identity_epoch() const {return identity_epoch_.load();}
+    uint64_t publications() const {return publications_.load();}
+    uint64_t dropped() const {return dropped_.load();}
+    uint64_t transfer_bytes() const {return transfer_bytes_.load();}
 
     std::string source_name() const;
     uint32_t    capture_width()  const;
@@ -62,6 +77,10 @@ public:
     float compare_region_mae(int x, int y, int w, int h,
                              const uint8_t *ref_rgba, int ref_w, int ref_h) const;
 
+    // Opt-in alpha mask: ignore reference alpha <128. Empty/invalid mask
+    // returns -1, distinct from a valid zero similarity.
+    float compare_region_masked_mae(int x,int y,int w,int h,const uint8_t *ref,int ref_w,int ref_h) const;
+
     // Copy the whole RGBA pixel buffer to out_rgba.
     // Returns false if no frame is available yet.
     bool get_buffer(std::vector<uint8_t> &out_rgba,
@@ -76,16 +95,19 @@ public:
 private:
     // Configuration — protected by cfg_mutex_
     mutable std::mutex cfg_mutex_;
-    std::string  source_name_;
+    std::string  source_name_,source_uuid_;
     uint32_t     cfg_width_  = 1920;
     uint32_t     cfg_height_ = 1080;
     bool         enabled_    = true;
+    unsigned cfg_hz_ = 0;
     std::atomic<uint64_t> config_epoch_{1};
     void invalidate_config();
 
     // Bounded immutable snapshots; readers pin a frame without holding
     // a mutex while scanning/copying pixels.
     PixelSnapshots snapshots_;
+    std::atomic<uint64_t> identity_epoch_{1};
+    std::atomic<uint64_t> publications_{0},dropped_{0},transfer_bytes_{0};
 
     // Graphics resources — only accessed from the graphics thread
     gs_texrender_t  *texrender_    = nullptr;
@@ -95,6 +117,7 @@ private:
     CapturePhase      phase_         = CapturePhase::IDLE;
     obs_weak_source_t *capture_owner_ = nullptr;
     uint64_t capture_epoch_ = 0;
+    uint64_t last_stage_ns_ = 0;
     uint32_t source_width_ = 0, source_height_ = 0;
     void reset_identity();
 
@@ -122,4 +145,5 @@ private:
     void release_resources();
     bool map_staged_frame(uint32_t w, uint32_t h, uint64_t epoch);
     void clear_ready_flag();
+    float compare_region_impl(int x,int y,int w,int h,const uint8_t *ref,int ref_w,int ref_h,bool masked) const;
 };

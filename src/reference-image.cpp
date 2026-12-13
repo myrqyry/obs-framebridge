@@ -25,6 +25,8 @@ bool ReferenceStore::load(const std::string &id, const std::string &path)
     if (id.empty() || path.empty()) return false;
 
     int w = 0, h = 0, channels = 0;
+    if (!stbi_info(path.c_str(), &w, &h, &channels) || !valid_dimensions(w,h))
+        return false;
     // Force 4-channel RGBA output
     unsigned char *data = stbi_load(path.c_str(), &w, &h, &channels, 4);
     if (!data) {
@@ -34,6 +36,7 @@ bool ReferenceStore::load(const std::string &id, const std::string &path)
         return false;
     }
 
+    if (!valid_dimensions(w,h)) { stbi_image_free(data); return false; }
     RefImage img;
     img.width  = w;
     img.height = h;
@@ -43,6 +46,7 @@ bool ReferenceStore::load(const std::string &id, const std::string &path)
     auto snapshot = std::make_shared<const RefImage>(std::move(img));
     {
         std::lock_guard<std::mutex> lk(store_mutex_);
+        invalidate_scaled(id);
         images_[id] = std::move(snapshot);
     }
 
@@ -55,6 +59,7 @@ bool ReferenceStore::load(const std::string &id, const std::string &path)
 void ReferenceStore::unload(const std::string &id)
 {
     std::lock_guard<std::mutex> lk(store_mutex_);
+    invalidate_scaled(id);
     images_.erase(id);
     blog(LOG_INFO, "[obs-framebridge] Unloaded reference image '%s'", id.c_str());
 }
@@ -70,10 +75,67 @@ std::shared_ptr<const RefImage> ReferenceStore::get(const std::string &id) const
 // Scale helper — bilinear downsample/upsample to dst_w × dst_h
 // ────────────────────────────────────────────────────────────────────────────
 
+bool ReferenceStore::valid_dimensions(int w,int h)
+{
+    return w>0 && h>0 && size_t(w)<=max_pixels/size_t(h);
+}
+
+void ReferenceStore::invalidate_scaled(const std::string &id)
+{
+    for(auto it=scaled_.begin();it!=scaled_.end();){
+        if(it->id==id){
+            scaled_bytes_-=it->image->rgba.size();
+            it=scaled_.erase(it);
+        }else ++it;
+    }
+}
+
+std::shared_ptr<const RefImage> ReferenceStore::get_scaled(const std::string &id,int w,int h) const
+{
+    if(!valid_dimensions(w,h))return {};
+    std::shared_ptr<const RefImage> original;
+    auto lookup=[&]() -> std::shared_ptr<const RefImage> {
+        for(auto it=scaled_.begin();it!=scaled_.end();++it){
+            if(it->id==id && it->w==w && it->h==h){
+                auto result=it->image;
+                scaled_.splice(scaled_.begin(),scaled_,it);
+                return result;
+            }
+        }
+        return {};
+    };
+    {
+        std::lock_guard<std::mutex> lock(store_mutex_);
+        const auto it=images_.find(id);
+        if(it==images_.end())return {};
+        original=it->second;
+        if(original->width==w && original->height==h)return original;
+        if(auto cached=lookup())return cached;
+    }
+    // Expensive scaling happens outside the store lock. A concurrent
+    // replacement must not insert an old generation into the cache.
+    auto result=std::make_shared<const RefImage>(scale(*original,w,h));
+    if(!result->valid())return {};
+    std::lock_guard<std::mutex> lock(store_mutex_);
+    const auto it=images_.find(id);
+    if(it==images_.end() || it->second!=original)return result;
+    if(auto cached=lookup())return cached;
+    const size_t bytes=result->rgba.size();
+    if(bytes>cache_budget)return result;
+    while(!scaled_.empty() && (scaled_.size()>=32 || scaled_bytes_>cache_budget-bytes)){
+        scaled_bytes_-=scaled_.back().image->rgba.size();
+        scaled_.pop_back();
+    }
+    scaled_.push_front({id,w,h,result});
+    scaled_bytes_+=bytes;
+    return result;
+}
+
 RefImage ReferenceStore::scale(const RefImage &src, int dst_w, int dst_h)
 {
     RefImage dst;
-    if (!src.valid() || dst_w <= 0 || dst_h <= 0) return dst;
+    if (!src.valid() || !valid_dimensions(src.width,src.height) ||
+        src.rgba.size()!=size_t(src.width)*src.height*4 || !valid_dimensions(dst_w,dst_h)) return dst;
 
     dst.width  = dst_w;
     dst.height = dst_h;

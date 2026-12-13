@@ -16,11 +16,19 @@ int main(int argc, char **argv) {
     if (!write() || !store.load("icon", path.string())) return 2;
     auto first = store.get("icon");
     if (!first || first->rgba != std::vector<uint8_t>{255,0,0,255}) return 3;
+    auto scaled=store.get_scaled("icon",32,16);
+    if(!scaled || scaled!=store.get_scaled("icon",32,16) || scaled->rgba.size()!=32*16*4) return 7;
+    if(store.get_scaled("icon",2147483647,2147483647)) return 8;
     bmp[56]=0; bmp[54]=255;
     if (!write() || !store.load("icon", path.string())) return 4;
     auto second = store.get("icon");
     if (!second || second->rgba != std::vector<uint8_t>{0,0,255,255}) return 5;
+    auto scaled2=store.get_scaled("icon",32,16);
+    if(!scaled2 || scaled2==scaled || scaled2->rgba[2]!=255 || scaled->rgba[0]!=255) return 9;
+    for(int i=1;i<=40;++i) if(!store.get_scaled("icon",i,8)) return 10;
+    if(store.get_scaled("icon",32,16)==scaled2) return 11;
     store.unload("icon");
+    if(store.get_scaled("icon",32,16)) return 12;
     std::filesystem::remove(path);
     if (store.get("icon") || first->rgba != std::vector<uint8_t>{255,0,0,255}
         || second->rgba != std::vector<uint8_t>{0,0,255,255}) return 6;
