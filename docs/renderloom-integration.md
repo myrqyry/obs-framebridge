@@ -79,7 +79,7 @@ HDR or cross-device claim.
 
 ### Bounded immutable CPU snapshots (2026-12-07)
 
-FrameCapture now publishes a complete immutable CPU frame through a short
+FrameCapture publishes a complete immutable CPU frame through a short
 ownership handoff. Pixel/region/MAE/full-buffer queries pin that frame
 and release the handoff mutex before scanning. The graphics lane never
 waits for the duration of a reader's image scan. A lazy three-slot pool
@@ -107,3 +107,18 @@ Reader aggregate elapsed time increased 0.737 -> 1.015 s. This
 single pair establishes functional concurrent capture and illustrates
 the contention tradeoff, not a general speedup or latency guarantee.
 Evidence AppBridge build/display-timing-0.ALmbmf and .Vs6u9Q.
+
+## Local inspector and owned CUDA copy
+
+The optional Qt6 inspector consumes the existing shared immutable
+CPU snapshot, not a separate GPU capture or CUDA path. Applied
+collection-local UUID binding, cadence, freeze and ROI selection
+retain the Lua API compatibility boundary. The December 15 native
+startup/restart probe passed 17 checks, including pixels, masked
+reference, rename and collection restoration.
+
+The opt-in CUDA fixture at 9694f3e separately exercises the scoped
+visitor and consumer-owned GL copy with a synthetic OBS provider.
+Its three exact revisions pass on NVIDIA; software GL skips.
+This does not qualify production Renderloom CUDA scheduling or
+real producer integration. See [owned texture qualification](cuda-gl-interop.md).

@@ -47,7 +47,26 @@ producer and a zero sequence. This does not yet qualify a worker-owned
 CUDA scheduler, asynchronous slot retirement, resize, device loss, HDR,
 real producer plugins or performance at streaming resolutions.
 
-## Local qualification
+## December 15 local regression
+
+The existing configured build at 9694f3e passed all five software
+CTest cases; the CUDA case skipped under Mesa (77). On the same host,
+the following separate actual NVIDIA OpenGL run passed in 1.17 seconds:
+
+```sh
+__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia \
+  ctest --test-dir build -V -R '^cuda-gl-owned-copy$'
+```
+
+The matched device was RTX 2070 SUPER, driver 620.73.04. All three
+revisions survived producer overwrite with 3,072 exact RGBA pixels
+each. The actual staged production module has no direct CUDA library
+dependency (ELF NEEDED inspection). This is separate from the
+test executable and any transitive dependencies of the host.
+The real inspector startup/restart fixture also passed 17 checks,
+but does not exercise a production CUDA consumer.
+
+## Earlier hardware qualification
 
 RTX 2070 SUPER / NVIDIA driver 620.73.04: three 64x48 revisions,
 9,216 byte-exact RGBA pixels, using both the existing libobs 32.0.1

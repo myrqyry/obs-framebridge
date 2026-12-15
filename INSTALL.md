@@ -1,5 +1,31 @@
 # Installation
 
+This checkout is a local downstream, not a separate published release.
+The download instructions below refer to the original upstream release
+archives; they do not install the downstream inspector, cadence and
+CUDA qualification work. Do not install both versions together.
+
+## Local downstream staging
+
+Build with the matching libobs/frontend SDK and optional Qt6 Widgets.
+On Linux, stage into a fresh scratch directory without elevated privileges:
+
+```sh
+stage=$(mktemp -d)
+DESTDIR="$stage" cmake --install build
+find "$stage" -type f
+```
+
+The cache variables OBS_PLUGIN_DESTINATION and OBS_DATA_DESTINATION
+default to absolute paths selected for the host. Passing --prefix alone
+does not redirect those paths. The December 15 Debian-family stage
+contained usr/lib/x86_64-linux-gnu/obs-plugins/obs-framebridge.so and
+usr/share/obs/obs-plugins/obs-framebridge/locale/en-US.ini.
+Review staged bytes and dependencies, preserve the previous module
+and locale, and close OBS before any deliberate replacement.
+The isolated native inspector probe does not require installing into
+the active OBS configuration. See [verification](README.md#verification).
+
 ## Requirements
 
 - OBS Studio **32.0+**
@@ -76,7 +102,7 @@ sha256sum -c obs-framebridge-linux-x64-X.X.X.tar.gz.sha256
 
 ## Verify the plugin loaded
 
-After restarting OBS, open **Docks → FrameBridge** if the module was built with Qt6 Widgets. Headless builds expose the Lua procedures without a dock. Do not install this downstream build alongside the upstream module (their global procedure names collide).
+For the downstream build, after restarting OBS open **Docks → FrameBridge** if the module was built with Qt6 Widgets. Headless builds expose the Lua procedures without a dock. Do not install this downstream build alongside the upstream module (their global procedure names collide).
 
 Alternatively, load the test script from the `test/` folder:
 
@@ -90,7 +116,7 @@ It will print a confirmation to the OBS script log if the plugin is active.
 
 ## Uninstall
 
-Simply delete the files you copied during installation and restart OBS.
+Close OBS before removing only the files belonging to the installed version. If replacing an earlier module, restore the preserved rollback copy instead of deleting unrelated plugin files. Reopen OBS and verify the intended module.
 
 ---
 

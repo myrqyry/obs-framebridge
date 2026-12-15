@@ -1,6 +1,8 @@
 # obs-framebridge
 
-> **A clean, first-class pixel bridge between OBS Studio scenes and Lua automation scripts.**
+> **A pixel bridge between OBS Studio scenes and Lua automation scripts.**
+
+This local MIT-licensed downstream retains upstream procedure compatibility. It has no separate publication remote or release artifacts. Upstream releases do not include the downstream inspector and capture improvements.
 
 <p align="center">
   <img src="assets/icon.png" width="100" height="100">
@@ -77,7 +79,7 @@ their every-tick capture default (rate 0).
 The optional Qt6 dock builds by default when Qt6 Widgets is available;
 `-DFRAMEBRIDGE_INSPECTOR=OFF` builds only the existing scripting core.
 Multiple independent watchers, GPU-only ROI packing, automatic rules
-and asynchronous screenshots are not implemented by this change.
+and asynchronous screenshots are not implemented.
 
 ## Lua API Reference
 
@@ -239,11 +241,11 @@ end
 
 ### Prerequisites
 
-- OBS Studio **32.0+** (headers included in `build/_obs_src/`)
-- CMake **3.16+**
+- A matching OBS Studio **32.x** libobs and frontend API development SDK/runtime; the inherited Windows bootstrap can download headers into `build/_obs_src/` when the SDK is missing.
+- CMake **3.19+** (the build uses string(JSON), despite the inherited 3.16 minimum declaration)
 - MSVC 2022 (Windows) or GCC/Clang (Linux/macOS)
 
-### Windows (Visual Studio)
+### Windows (Visual Studio; inherited build instructions, not downstream-qualified)
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64
@@ -266,7 +268,41 @@ cmake --build build
 
 ---
 
+## Verification
+
+The normal Linux build supports five CTests: reference lifetime,
+capture identity/lifecycle, exact revision reuse, borrowed GPU frames
+and immutable CPU pixel snapshots. Enable the optional CUDA test
+with FRAMEBRIDGE_CUDA_INTEROP_TESTS=ON and a matching CUDA toolkit.
+See [CUDA interoperability](docs/cuda-gl-interop.md) for the actual
+hardware test and its ownership boundaries; CUDA is not a production
+plugin dependency.
+
+    cmake -S . -B build -DBUILD_TESTING=ON
+    cmake --build build
+    LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a ctest --test-dir build --output-on-failure
+    bash tests/native/run-inspector.sh build/obs-framebridge.so
+
+At 9694f3e on December 15, 2026, the five software tests passed; the
+optional CUDA case skipped under Mesa as designed. A separate NVIDIA
+GL/CUDA run passed three revisions and 9,216 exact RGBA pixels.
+The isolated native Qt inspector passed all 17 startup/restart checks
+(13 initial, four restart), with clean process exits. The local SDK
+reports 32.0.1. The staged module and locale resolved their runtime
+dependencies. No new cross-platform, loaded production CUDA path,
+streaming latency, or live installation qualification is established.
+
+See [Renderloom/Synapse integration](docs/renderloom-integration.md)
+for separate direct-source revision and borrowed texture contracts.
+
 ## Installation
+
+For local Linux staging, use DESTDIR, not only --prefix: the CMake
+install destinations are absolute by default. See [installation](INSTALL.md#local-downstream-staging).
+Close OBS and preserve a rollback copy before deliberately replacing a
+single installed module. Never install upstream and downstream together:
+their global procedure names collide. The following inherited manual
+layout is an example; match the active OBS installation.
 
 1. Copy `obs-framebridge.dll` (Windows) or `obs-framebridge.so` (Linux) into your OBS `obs-plugins/64bit/` folder.
 2. Copy the `data/locale/` directory into OBS's `data/obs-plugins/obs-framebridge/` folder.
@@ -279,11 +315,13 @@ cmake --build build
 
 ```
 src/
-  plugin-main.cpp      — OBS module entry, tick callback, settings panel
-  frame-capture.cpp/h  — GPU→CPU per-frame pixel capture
-  lua-api.cpp/h        — proc_handler registration and procedure implementations
-  reference-image.cpp/h— stb_image-powered reference image store
-  screenshot.cpp/h     — On-demand scene → PNG rendering
+  plugin-main.cpp      — OBS module entry, tick callback and frontend lifecycle
+  inspection-dock.cpp  — Optional Qt6 visual inspector
+  gpu-frame-copy.hpp   — Scoped owned-copy helper used by CUDA qualification
+  frame-capture.cpp/.hpp  — GPU→CPU per-frame pixel capture
+  lua-api.cpp/.hpp        — proc_handler registration and procedure implementations
+  reference-image.cpp/.hpp— stb_image-powered reference image store
+  screenshot.cpp/.hpp     — On-demand scene → PNG rendering
 test/
   test_obs-framebridge_loads.lua        — Verify the plugin is visible to Lua
   test_obs-framebridge_scene_switch.lua — Scene switching demo with probe UI
