@@ -98,3 +98,7 @@ pyvenv.cfg
 
 # Logs
 *.log
+
+# meristem:local-ignore:start
+.meristem/local/
+# meristem:local-ignore:end
