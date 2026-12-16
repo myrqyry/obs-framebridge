@@ -111,6 +111,7 @@ void FrameCapture::set_capture_size(uint32_t w, uint32_t h)
 {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
+    if (!capture_dimensions_valid(w, h)) return;
     std::lock_guard<std::mutex> lk(cfg_mutex_);
     if (cfg_width_ == w && cfg_height_ == h) return;
     cfg_width_  = w;
@@ -128,10 +129,10 @@ void FrameCapture::set_enabled(bool enabled)
 
 void FrameCapture::set_capture_hz(unsigned hz)
 {
-    if(hz>60)return;
+    if (hz > 60) return;
     std::lock_guard<std::mutex> lock(cfg_mutex_);
-    if(cfg_hz_==hz)return;
-    cfg_hz_=hz;
+    if (cfg_hz_ == hz) return;
+    cfg_hz_ = hz;
     invalidate_config();
 }
 
@@ -149,7 +150,7 @@ FrameCapture::Configuration FrameCapture::configuration() const
 
 bool FrameCapture::configure_uuid(const std::string &uuid,uint32_t w,uint32_t h,bool enabled,unsigned hz)
 {
-    if(!w || !h || uint64_t(w)*h>16*1024*1024 || hz>60)return false;
+    if(!capture_dimensions_valid(w,h) || hz>60)return false;
     std::lock_guard<std::mutex> lock(cfg_mutex_);
     if(source_uuid_==uuid && source_name_.empty() && cfg_width_==w &&
        cfg_height_==h && enabled_==enabled && cfg_hz_==hz)return true;
@@ -566,6 +567,8 @@ void FrameCapture::tick()
         gs_clear(GS_CLEAR_COLOR, &bg, 0.0f, 0);
 
         // Orthographic projection that maps source pixels into cap_w × cap_h
+        gs_projection_push();
+        gs_viewport_push();
         gs_ortho(0.0f, (float)src_w, 0.0f, (float)src_h, -100.0f, 100.0f);
         gs_set_viewport(0, 0, (int)cap_w, (int)cap_h);
 
@@ -573,6 +576,8 @@ void FrameCapture::tick()
         gs_blend_function(GS_BLEND_ONE, GS_BLEND_ZERO);
         obs_source_video_render(source);
         gs_blend_state_pop();
+        gs_viewport_pop();
+        gs_projection_pop();
 
         gs_texrender_end(texrender_);
         rendered = true;

@@ -23,7 +23,9 @@
 OBS_DECLARE_MODULE()
 OBS_MODULE_USE_DEFAULT_LOCALE("obs-framebridge", "en-US")
 
-#define PLUGIN_VERSION "1.0.0"
+#ifndef PLUGIN_VERSION
+#define PLUGIN_VERSION "0.0.0"
+#endif
 
 // ────────────────────────────────────────────────────────────────────────────
 // Module globals
@@ -32,7 +34,6 @@ OBS_MODULE_USE_DEFAULT_LOCALE("obs-framebridge", "en-US")
 static FrameCapture   *g_fc = nullptr;
 static ReferenceStore *g_rs = nullptr;
 static std::atomic_bool g_obs_finished_loading{false};
-static bool g_exited=false;
 
 // Number of ticks to skip after FINISHED_LOADING before starting capture.
 // Gives the OBS render pipeline a few frames to finish initialising sources
@@ -119,7 +120,9 @@ void obs_module_unload(void)
     g_obs_finished_loading.store(false, std::memory_order_release);
 
     obs_remove_tick_callback(on_tick, nullptr);
-    if(!g_exited)obs_frontend_remove_event_callback(on_frontend_event, nullptr);
+    // Always remove the frontend callback, including after OBS_FRONTEND_EVENT_EXIT:
+    // a callback left registered across module unload would call into freed state.
+    obs_frontend_remove_event_callback(on_frontend_event, nullptr);
 #ifdef FRAMEBRIDGE_INSPECTOR
     inspection_dock_unregister();
 #endif
@@ -151,6 +154,13 @@ static void on_frontend_event(enum obs_frontend_event event, void * /*data*/)
 #endif
     switch (event) {
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+        g_stable_ticks.store(0, std::memory_order_relaxed);
+        g_obs_finished_loading.store(true, std::memory_order_release);
+        blog(LOG_INFO,
+             "[obs-framebridge] Scene collection changed — "
+             "plugin ready.");
+        break;
+
     case OBS_FRONTEND_EVENT_FINISHED_LOADING:
         g_stable_ticks.store(0, std::memory_order_relaxed);
         g_obs_finished_loading.store(true, std::memory_order_release);
@@ -171,7 +181,6 @@ static void on_frontend_event(enum obs_frontend_event event, void * /*data*/)
         break;
 
     case OBS_FRONTEND_EVENT_EXIT:
-        g_exited=true;
         g_obs_finished_loading.store(false,std::memory_order_release);
         break;
     default:

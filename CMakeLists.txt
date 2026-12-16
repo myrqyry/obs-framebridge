@@ -282,6 +282,9 @@ target_compile_options(obs-framebridge PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wno-unused-parameter>
     $<$<CXX_COMPILER_ID:MSVC>:/W3>
 )
+target_compile_definitions(obs-framebridge PRIVATE
+    PLUGIN_VERSION="${PLUGIN_VERSION}"
+)
 
 # Remove the default "lib" prefix on Linux
 set_target_properties(obs-framebridge PROPERTIES PREFIX "")
@@ -388,6 +391,11 @@ if(BUILD_TESTING)
     target_include_directories(pixel-snapshot-test PRIVATE src)
     target_link_libraries(pixel-snapshot-test PRIVATE Threads::Threads)
     add_test(NAME pixel-snapshot COMMAND pixel-snapshot-test)
+
+    add_executable(capture-limits-test tests/capture_limits.cpp src/frame-capture.cpp)
+    target_include_directories(capture-limits-test PRIVATE src)
+    target_link_libraries(capture-limits-test PRIVATE OBS::libobs)
+    add_test(NAME capture-limits COMMAND capture-limits-test)
 endif()
 
 option(FRAMEBRIDGE_CUDA_INTEROP_TESTS "Qualify owned OBS OpenGL texture copies with CUDA (Linux)" OFF)

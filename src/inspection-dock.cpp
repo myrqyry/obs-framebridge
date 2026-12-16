@@ -96,6 +96,8 @@ private:
     }
     QPoint pixel(QPointF p)const{
         auto a=imageRect();
+        if(a.width()<=0 || a.height()<=0 || !frame || frame->width==0 || frame->height==0)
+            return {0,0};
         return {std::clamp(int((p.x()-a.x())*frame->width/a.width()),0,int(frame->width)-1),
                 std::clamp(int((p.y()-a.y())*frame->height/a.height()),0,int(frame->height)-1)};
     }
@@ -263,12 +265,10 @@ private:
     }
 };
 QPointer<Inspector> dock;
-bool exited=false;
 void save_callback(obs_data_t *data,bool saving,void *){if(dock)dock->save(data,saving);}
 }
 
 void inspection_dock_register(FrameCapture *capture){
-    exited=false;
     auto *widget=new Inspector(capture);
     if(!obs_frontend_add_dock_by_id(dock_id,"FrameBridge",widget)){delete widget;return;}
     dock=widget;obs_frontend_add_save_callback(save_callback,nullptr);
@@ -280,14 +280,15 @@ void inspection_dock_event(obs_frontend_event event){
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:dock->ready();break;
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING:dock->changing();break;
     case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:dock->cleanup();break;
-    case OBS_FRONTEND_EVENT_EXIT:exited=true;dock->changing();break;
+    case OBS_FRONTEND_EVENT_EXIT:dock->changing();break;
     default:break;
     }
 }
 void inspection_dock_unregister(){
-    if(!exited){
-        obs_frontend_remove_save_callback(save_callback,nullptr);
-        if(dock)obs_frontend_remove_dock(dock_id);
-    }
+    // Remove the save callback and dock unconditionally, including after
+    // OBS_FRONTEND_EVENT_EXIT: leaving a callback registered across module
+    // unload would call save_callback() on a deleted widget.
+    obs_frontend_remove_save_callback(save_callback,nullptr);
+    if(dock)obs_frontend_remove_dock(dock_id);
     dock=nullptr;
 }

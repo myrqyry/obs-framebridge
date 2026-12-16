@@ -26,6 +26,14 @@
 
 enum class CapturePhase { IDLE, STAGED };
 
+// Upper bound shared by every capture-size entry point (Lua, dock, scene
+// render). Prevents unbounded GPU surface / CPU snapshot allocations.
+constexpr uint64_t kMaxCapturePixels = 16ULL * 1024 * 1024;
+inline bool capture_dimensions_valid(uint32_t w, uint32_t h)
+{
+    return w > 0 && h > 0 && uint64_t(w) * uint64_t(h) <= kMaxCapturePixels;
+}
+
 class FrameCapture {
 public:
     FrameCapture();

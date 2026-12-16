@@ -22,6 +22,7 @@
 #endif
 
 #include "screenshot.hpp"
+#include "frame-capture.hpp"
 
 #include <obs-module.h>
 #include <graphics/graphics.h>
@@ -39,8 +40,22 @@ bool fc_write_png(const std::string &path,
         return false;
     }
 
+    // Require the buffer to contain a full width*height*4 RGBA image; the
+    // stride below would otherwise read past the end of `rgba`.
+    const size_t expected = size_t(width) * size_t(height) * 4;
+    if (width != 0 && height > SIZE_MAX / 4 / width) {
+        blog(LOG_WARNING, "[obs-framebridge] screenshot: frame dimensions overflow");
+        return false;
+    }
+    if (rgba.size() < expected) {
+        blog(LOG_WARNING,
+             "[obs-framebridge] screenshot: buffer too small (%zu < %zu bytes)",
+             rgba.size(), expected);
+        return false;
+    }
+
     // stbi_write_png expects: (path, w, h, channels, data, stride_in_bytes)
-    int stride = (int)(width * 4);
+    int stride = (int)(size_t(width) * 4);
     int result = stbi_write_png(path.c_str(),
                                 (int)width, (int)height,
                                 4,              // RGBA
@@ -85,11 +100,28 @@ bool fc_render_scene_png(const std::string &scene_name,
     if (height == 0) height = obs_source_get_height(source);
     if (width  == 0) width  = 1920;   // absolute fallback
     if (height == 0) height = 1080;
+    if (!capture_dimensions_valid(width, height)) {
+        blog(LOG_WARNING,
+             "[obs-framebridge] render_scene_png: capture size %u×%u exceeds %llu-pixel limit",
+             width, height, (unsigned long long)kMaxCapturePixels);
+        obs_source_release(source);
+        return false;
+    }
 
     obs_enter_graphics();
 
     gs_texrender_t  *tr   = gs_texrender_create(GS_RGBA, GS_ZS_NONE);
     gs_stagesurf_t  *surf = gs_stagesurface_create(width, height, GS_RGBA);
+    if (!tr || !surf) {
+        blog(LOG_WARNING,
+             "[obs-framebridge] render_scene_png: could not allocate %u×%u capture resources",
+             width, height);
+        if (surf) gs_stagesurface_destroy(surf);
+        if (tr)   gs_texrender_destroy(tr);
+        obs_leave_graphics();
+        obs_source_release(source);
+        return false;
+    }
 
     gs_texrender_reset(tr);
     bool rendered = false;
@@ -104,6 +136,8 @@ bool fc_render_scene_png(const std::string &scene_name,
         if (src_w == 0) src_w = width;
         if (src_h == 0) src_h = height;
 
+        gs_projection_push();
+        gs_viewport_push();
         gs_ortho(0.0f, (float)src_w, 0.0f, (float)src_h, -100.0f, 100.0f);
         gs_set_viewport(0, 0, (int)width, (int)height);
 
@@ -113,6 +147,8 @@ bool fc_render_scene_png(const std::string &scene_name,
         obs_source_video_render(source);
 
         gs_blend_state_pop();
+        gs_viewport_pop();
+        gs_projection_pop();
         gs_texrender_end(tr);
         rendered = true;
     }
@@ -122,25 +158,27 @@ bool fc_render_scene_png(const std::string &scene_name,
 
     if (rendered) {
         gs_texture_t *tex = gs_texrender_get_texture(tr);
-        gs_stage_texture(surf, tex);
+        if (tex) {
+            gs_stage_texture(surf, tex);
 
-        // Flush so the GPU has finished writing before we map.
-        gs_flush();
+            // Flush so the GPU has finished writing before we map.
+            gs_flush();
 
-        uint8_t  *data     = nullptr;
-        uint32_t  linesize = 0;
-        if (gs_stagesurface_map(surf, &data, &linesize)) {
-            pixels.resize((size_t)width * height * 4);
-            for (uint32_t row = 0; row < height; ++row) {
-                memcpy(pixels.data() + (size_t)row * width * 4,
-                       data          + (size_t)row * linesize,
-                       (size_t)width * 4);
+            uint8_t  *data     = nullptr;
+            uint32_t  linesize = 0;
+            if (gs_stagesurface_map(surf, &data, &linesize)) {
+                pixels.resize((size_t)width * height * 4);
+                for (uint32_t row = 0; row < height; ++row) {
+                    memcpy(pixels.data() + (size_t)row * width * 4,
+                           data          + (size_t)row * linesize,
+                           (size_t)width * 4);
+                }
+                gs_stagesurface_unmap(surf);
+                mapped = true;
+            } else {
+                blog(LOG_WARNING,
+                     "[obs-framebridge] render_scene_png: failed to map stage surface");
             }
-            gs_stagesurface_unmap(surf);
-            mapped = true;
-        } else {
-            blog(LOG_WARNING,
-                 "[obs-framebridge] render_scene_png: failed to map stage surface");
         }
     }
 

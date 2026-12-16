@@ -218,6 +218,12 @@ static void proc_set_size(void * /*data*/, calldata_t *cd)
     int w = (int)calldata_int(cd, "width");
     int h = (int)calldata_int(cd, "height");
     if (w > 0 && h > 0) {
+        if (!capture_dimensions_valid((uint32_t)w, (uint32_t)h)) {
+            blog(LOG_WARNING,
+                 "[obs-framebridge] Ignoring capture size %d×%d: exceeds %llu-pixel limit",
+                 w, h, (unsigned long long)kMaxCapturePixels);
+            return;
+        }
         g_fc->set_capture_size((uint32_t)w, (uint32_t)h);
         blog(LOG_INFO, "[obs-framebridge] Capture size set to %d×%d", w, h);
     }
@@ -385,10 +391,10 @@ void lua_api_register(FrameCapture *fc, ReferenceStore *rs)
 
 void lua_api_unregister()
 {
-    // OBS does not provide individual proc_handler_remove; removing the
-    // module clears its contribution.  Just null out our pointers so any
-    // concurrent in-flight call safely fails (OBS won't call into freed
-    // memory as the module is still resident until obs_module_unload returns).
+    // libobs 32.2 has no proc_handler_remove: procedures registered on the
+    // global proc_handler remain callable for the process lifetime. Nulling
+    // our pointers makes in-flight calls safe, but the module binary must
+    // not be unloaded while scripts may still call these procedures.
     g_fc = nullptr;
     g_rs = nullptr;
 }
