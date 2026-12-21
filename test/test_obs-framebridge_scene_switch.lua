@@ -20,11 +20,12 @@ local KEY_SCENE_PLAYING = "scene_playing"
 local KEY_SCENE_PAUSE   = "scene_pause"
 
 local g_settings = nil
+local perform_switch
 
 local function log_info(msg)  obs.script_log(obs.LOG_INFO,    "[scene_switch_test] " .. tostring(msg)) end
 local function log_warn(msg)  obs.script_log(obs.LOG_WARNING, "[scene_switch_test] " .. tostring(msg)) end
 
-local function script_description()
+function script_description()
   return [[Simple test: sample a pixel region via obs-framebridge, compute
 average luminance, then switch to one of three configured scenes.]]
 end
@@ -129,7 +130,7 @@ local function avg_gray(x, y, w, h)
   return lum, { r = r, g = g, b = b }
 end
 
-local function perform_switch(state)
+perform_switch = function(state)
   if not g_settings then log_warn("perform_switch: no settings"); return end
   local target = nil
   if state == "menu" then
