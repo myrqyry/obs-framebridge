@@ -114,3 +114,7 @@ reader real AppBridge workload passed, paired capture p50/p95
 1.356/4.070 -> 1.043/3.120 ms, worst 4.997 -> 5.428 ms, aggregate
 reader wall time increased 0.737 -> 1.015 s. No general speedup or
 deadline claim. See docs/renderloom-integration.md. Not installed.
+
+## 2026-12-15 — Scoped CUDA texture qualification
+
+Commit `9694f3e`: optional Linux hardware fixture discovers the existing v1 provider on a real synthetic OBS input, validates metadata and queues a copy into consumer-owned texture. Registers only consumer input/output GL textures with matching CUDA device; three revisions reuse registrations and device buffer, producer overwrite isolated, 9,216 exact pixels on both stock SDK/runtime and installed OBS Pro. Mesa software skips (77). Full six CTests pass. Explicit GPU copies and test-only readback/synchronization, not zero-copy/nonblocking or production integrated. No plugin installation/push; next bounded slot retirement and admission in Renderloom, then real producer integration.
